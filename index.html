@@ -546,110 +546,363 @@ const Combat=(()=>{
     }
     c.restore()
   }
-  function orb(c,x,y,r,d){
-    const [edge,light,core]=palette(d)
-    halo(c,x,y,2.15*r,light)
-    const g=c.createRadialGradient(x-r*.22,y-r*.35,0,x,y,r)
-    ;[core,light,edge,light].forEach((color,i)=>g.addColorStop([0,.46,.83,1][i],color))
-    circle(c,x,y,r,g);circle(c,x,y,r,core,3);star(c,x-5,y-6,r*.64,'#ffffff')
+  // Main strokes use a solid silhouette, a luminous band, then a white core.
+  // All effects use board coordinates so low-resolution canvases need no blur filter.
+  const frost=['#103cca','#56aaff','#dcefff'],mint=['#007570','#1cffd4','#e7ffff']
+  const splits=[frost,palette(0),mint]
+  function shape(c,pts,color){
+    c.beginPath();c.moveTo(...pts[0])
+    for(let i=1;i<pts.length;i++)c.lineTo(...pts[i])
+    c.closePath();c.fillStyle=color;c.fill()
   }
-  function bolt(c,x,y,dx,dy,seed,width){
-    const pts=[[x,y]],n=12,[edge,light,core]=palette(2)
+  function arc(c,r,a,b,color,w){
+    c.beginPath();c.arc(0,0,r,a,b);c.lineWidth=w;c.strokeStyle=color;c.stroke()
+  }
+  function seal(c,x,y,r,color,points=5,inner=.5){
+    const pts=[]
+    for(let i=0;i<points*2;i++){
+      const a=i*Math.PI/points,k=i%2?r*inner:r
+      pts.push([x+Math.sin(a)*k,y-Math.cos(a)*k])
+    }
+    shape(c,pts,color)
+  }
+  function pearl(c,x,y,r,colors,d){
+    const [edge,light,core]=colors
+    c.save();c.translate(x,y);c.scale(r/40,r/40)
+    halo(c,0,0,101,light)
+    const g=c.createRadialGradient(-9,-14,2,0,0,41)
+    ;[light,edge,edge,light].forEach((color,i)=>g.addColorStop([0,.65,.79,1][i],color))
+    circle(c,0,0,40,g);circle(c,0,0,40,core,4)
+    arc(c,33,.3,1.58,light,3)
+    circle(c,-20,-22,6,'#ffffff');circle(c,-8,-29,3,core)
+    if(d===1)seal(c,0,1,25,core)
+    else if(d===2)shape(c,[[0,-25],[18,-25],[4,-6],[18,-6],[-12,26],[-4,5],[-18,5]],core)
+    else if(d===0)for(const pt of [[0,-10],[-11,9],[11,9]])circle(c,...pt,8,core)
+    else star(c,2,1,23,core)
+    c.restore()
+  }
+  function shade(c,x,y,r,alpha){
+    c.save();c.globalAlpha*=alpha;halo(c,x,y,r,'#18092e');c.restore()
+  }
+  function ring(c,x,y,r,angle,colors,strength=1){
+    const [edge,light,core]=colors
+    c.save();c.translate(x,y);c.rotate(angle);c.scale(1,.37);c.globalAlpha*=strength
+    circle(c,0,0,r,edge,18);circle(c,0,0,r,light,12);circle(c,0,0,r,core,5)
+    c.restore()
+  }
+  // Sample both sides of the wake normal to the tangent. Width vanishes at
+  // the tail even if the head is about to bank back towards the target.
+  function wake(c,path,p,span,r,colors,burn=false){
+    if(p<.004)return
+    const head=path(p),start=Math.max(0,p-span),tail=path(start)
+    const centre=[],left=[],right=[],n=17
+    const fraction=(p-start)/span
+    for(let i=0;i<=n;i++){
+      const q=i/n,u=start+(p-start)*q
+      const [x,y]=path(u),[px,py]=path(u+.001)
+      const w=Math.sqrt(q*fraction)*r/Math.max(.001,Math.hypot(px-x,py-y))
+      const a=(y-py)*w,b=(px-x)*w
+      const flare=burn&&i%3===1?1.47:1
+      left.push([x+flare*a,y+flare*b]);right.push([x-flare*a,y-flare*b]);centre.push([x,y])
+    }
+    for(let layer=0;layer<3;layer++){
+      const color=colors[layer],g=c.createLinearGradient(...tail,...head)
+      g.addColorStop(0,color+'00');g.addColorStop(.5,color);g.addColorStop(1,color)
+      if(layer===2)line(c,centre,g,r*.37)
+      else{
+        shape(c,left.concat(right.slice().reverse()),g)
+        for(const edge of [left,right])edge.forEach((v,i)=>{
+          v[0]=v[0]*.73+centre[i][0]*.27;v[1]=v[1]*.73+centre[i][1]*.27
+        })
+      }
+    }
+    for(let i=3;i<n;i+=3){
+      const [x,y]=(i%2?left:right)[i]
+      star(c,x+(i%2?-14:14),y,5+.55*i,colors[2])
+    }
+  }
+  function streaks(c,x,y,angle,t,colors){
+    c.save();c.translate(x,y);c.rotate(angle)
+    for(let i=0;i<12;i++){
+      const q=(i*.382+t*1.73)%1
+      const side=i%2?1:-1,u=side*(66+i%6*19),v=-130+q*425
+      c.globalAlpha=.84*Math.sin(Math.PI*q)
+      line(c,[[u,v],[u,v+42+i%3*41]],colors[i%2+1],i%3+2)
+    }
+    c.restore()
+  }
+  function bolt(c,x,y,dx,dy,seed,width,fork=false){
+    const pts=[[x,y]],n=fork?16:8,[edge,light,core]=palette(2)
     for(let i=1;i<n;i++){
-      const z=Math.sin(i*2.51+seed)*.055+Math.sin(i*1.15+seed*.7)*.026
+      const z=Math.sin(i*2.51+seed)*.052+Math.sin(i*1.15+seed*.7)*.037
       pts.push([x+dx*i/n+dy*z,y+dy*i/n-dx*z])
     }
-    pts.push([x+dx,y+dy]);line(c,pts,edge,width*2);line(c,pts,light,width*1.32);line(c,pts,core,width*.58)
+    pts.push([x+dx,y+dy])
+    if(fork)for(let i=3;i<=12;i+=3){
+      const sign=i%2?1:-1,span=sign*(.14+.1*Math.sin(i*3+seed)**2)
+      const [px,py]=pts[i],u=dx*.17-dy*span,v=dy*.17+dx*span
+      bolt(c,px,py,u,v,i+seed,width*.49)
+      star(c,px+u,py+v,15,core)
+    }
+    line(c,pts,edge,width*2.3);line(c,pts,light,width*1.63);line(c,pts,core,width*.73)
+  }
+  function lightning(c,x,y,dx,dy,t){
+    // Conduct a leader first. The return stroke grows along its path, then
+    // the easing near the end keeps a readable charged ball near the boss.
+    const u=clamp((t-.19)/.81)**.49,seed=Math.floor(t*11)
+    const ax=x+dx*u,ay=y+dy*u,colors=palette(2)
+    if(u>0){
+      bolt(c,x,y,dx*u,dy*u,seed,17+6*Math.sin(Math.PI*u),true)
+      for(const side of [-1,1]){
+        const px=dx*u*.5+dy*u*.11*side,py=dy*u*.5-dx*u*.11*side
+        bolt(c,x,y,px,py,seed+2*side,5)
+        bolt(c,x+px,y+py,dx*u-px,dy*u-py,seed+side,6)
+      }
+    }
+    halo(c,ax,ay,147,colors[1])
+    for(let i=0;i<5;i++){
+      const a=i*tau/5+t*3.5,r=77+29*Math.sin(i+seed)
+      bolt(c,ax,ay,r*Math.cos(a),r*Math.sin(a),i+seed,7)
+    }
+    star(c,ax,ay,81,colors[2]);pearl(c,ax,ay,47,colors,2)
+  }
+  function fire(c,x,y,dx,dy,t){
+    const q=clamp((t-.26)/.74)**1.75
+    const path=u=>[x+dx*u,y+dy*u-42*clamp(t/.24)*(1-u)]
+    const [ax,ay]=path(q),r=37+27*clamp(t/.26),angle=Math.atan2(dx,-dy)
+    const colors=palette(1),[edge,light,core]=colors
+    wake(c,path,q,.72,66,colors,true)
+    if(q>0){
+      streaks(c,ax,ay,angle,t,colors)
+      for(const at of [.01,.25,.53])if(q>at){
+        const v=(q-at)/(1-at)
+        ring(c,...path(at),65+134*Math.sqrt(v),angle,colors,1-v)
+      }
+    }
+    c.save();c.translate(ax,ay);c.rotate(angle)
+    halo(c,0,0,163,light)
+    const heat=clamp(t/.26)
+    if(t<.26){
+      for(let i=0;i<10;i++){
+        const a=.79+tau*i/10+t*4,k=145-81*heat
+        star(c,k*Math.cos(a),k*Math.sin(a),11+5*Math.sin(6*i+t*23),core)
+      }
+    }else{
+      // Fire tongues stream from both sides of the marble, never over the star.
+      for(let i=-2;i<=2;i++){
+        const h=109+58*(2-Math.abs(i))+64*Math.sin(t*26+i)**2
+        const u=i*34
+        const flame=[[0,-52],[u-42,52],[u-20,h*.54],[u*1.46,h],[u+27,h*.61],[u+45,63]]
+        shape(c,flame,edge);shape(c,flame.map(([x,y])=>[x*.85,y*.86]),light)
+      }
+    }
+    c.restore()
+    pearl(c,ax,ay,r,colors,1)
+    c.save();c.translate(ax,ay)
+    for(let i=0;i<3;i++){
+      const a=t*7+i*tau/3
+      arc(c,r+14,a,a+1.38,edge,11);arc(c,r+14,a,a+1.38,core,5)
+    }
+    c.restore()
+  }
+  function comet(c,d,x,y,X,Y,t){
+    const split=d===0
+    for(let i=0;i<(split?3:1);i++){
+      const q=split?(t-.127*i)/.746:t**1.14
+      if(q<0)continue
+      const offset=split?(i-1)*72:0,bend=split?(i-1)*174:(x>X?-78:78)
+      const path=u=>[x+(X+offset-x)*u+Math.sin(Math.PI*u)*bend,y+(Y-y)*u]
+      const colors=split?splits[i]:palette(d)
+      if(q>=1){burst(c,X+offset,Y,(q-1)*.76,d,1.47);continue}
+      const [ax,ay]=path(q),r=split?33:41
+      wake(c,path,q,.54,r*1.04,colors)
+      if(!split)streaks(c,ax,ay,Math.atan2(X-x,y-Y),q,colors)
+      pearl(c,ax,ay,r,colors,d)
+      c.save();c.translate(ax,ay);c.rotate(Math.atan2(X-x+Math.PI*bend*Math.cos(q*Math.PI),y-Y))
+      arc(c,r+12,-2.77,-.4,colors[0],10)
+      arc(c,r+12,-2.77,-.4,colors[2],5)
+      c.restore()
+    }
   }
   function attack(c,d,x,y,X,Y,progress,still=false){
-    const t=clamp(progress),dx=X-x,dy=Y-y,[edge,light,core]=palette(d)
+    const t=clamp(progress),dx=X-x,dy=Y-y,colors=palette(d)
     c.save();c.lineJoin='round';c.lineCap='round'
     if(still){
       const px=x+dx*t,py=y+dy*t
-      if(d===0)for(const side of [-1,1])orb(c,px+side*36,py+23,15,d)
-      orb(c,px,py,d===0?18:25,d)
-      c.restore();return
-    }
-    burst(c,x,y,t*.7,d,1.24)
-    if(d===2){
-      const p=clamp((t-.23)/.77),seed=Math.floor(t*14)
-      const u=p**.64,ax=x+dx*u,ay=y+dy*u
-      if(u>0){
-        bolt(c,x,y,dx*u,dy*u,seed,15)
-        for(let i=1;i<=3;i++){
-          const side=i%2?1:-1,h=i*.23*u
-          bolt(c,x+dx*h,y+dy*h,side*u*(143+37*Math.sin(seed+i)),dy*.17*u,i+seed,8)
-        }
-      }
-      halo(c,ax,ay,108,light);star(c,ax,ay,59,core);orb(c,ax,ay,25,2)
+      if(d===0)for(const side of [-1,1])pearl(c,px+side*46,py+24,18,colors,d)
+      pearl(c,px,py,d===0?25:d===1?40:32,colors,d)
     }else{
-      const split=d===0,heavy=d===1
-      for(let j=0;j<(split?3:1);j++){
-        const q=split?(t-.085*j)/.83:heavy?clamp((t-.21)/.79)**1.65:t**1.17
-        if(q<0)continue
-        const dest=X+(split?(j-1)*42:0),bend=split?(j-1)*157:heavy?0:54
-        const pos=u=>[x+(dest-x)*u+Math.sin(Math.PI*u)*bend,y+dy*u]
-        if(q>=1){burst(c,dest,Y,(q-1)*.72,d,.97);continue}
-        const [ax,ay]=pos(q),r=split?23:heavy?30:26
-        const pts=[]
-        for(let i=0;i<=22;i++)pts.push(pos(Math.max(0,q-(1-i/22)*(heavy?.55:.39))))
-        if(q>0){
-          for(const [w,col] of [[1.84,edge],[1.42,light],[.64,core]]){
-            const g=c.createLinearGradient(...pts[0],ax,ay)
-            g.addColorStop(0,col+'00');g.addColorStop(.8,col);line(c,pts,g,w*r)
-          }
-          for(let i=3;i<22;i+=4)star(c,pts[i][0]+Math.sin(i+j)*r,pts[i][1],i*.59,core)
-        }
-        if(heavy){
-          c.save();c.translate(ax,ay);c.rotate(Math.atan2(dx,-dy))
-          const heat=clamp(t/.21)
-          halo(c,0,0,84+30*heat,light)
-          // Two compression rings open behind the hot core as it accelerates.
-          for(const at of [.15,.43])if(q>at){
-            const v=(q-at)/(1-at)
-            c.save();c.translate(0,Math.hypot(dx,dy)*(q-at));c.scale(1,.28)
-            c.globalAlpha=1-v
-            circle(c,0,0,42+88*Math.sqrt(v),edge,18)
-            circle(c,0,0,42+88*Math.sqrt(v),core,8);c.restore()
-          }
-          for(const sign of [-1,1]){
-            const wing=[[sign*18,-28],[sign*55,16],[sign*65,83],[sign*36,49],[sign*28,127+68*q]]
-            c.beginPath();wing.forEach(([a,b])=>c.lineTo(a,b*heat));c.closePath();c.fillStyle=edge;c.fill()
-            line(c,wing.slice(0,3).map(([a,b])=>[a,b*heat]),core,6)
-          }
-          c.scale(1,.32);circle(c,0,0,52+10*Math.sin(t*22),core,6);c.restore()
-        }
-        orb(c,ax,ay,r,d)
-      }
+      c.save();c.translate(x+dx*.5,y+dy*.5);c.scale(1,1.27)
+      shade(c,0,0,675,.66*clamp(t*6))
+      c.restore()
+      burst(c,x,y,t*.7,d,1.32)
+      if(d===2)lightning(c,x,y,dx,dy,t)
+      else if(d===1)fire(c,x,y,dx,dy,t)
+      else comet(c,d,x,y,X,Y,t)
+    }
+    c.restore()
+  }
+  function shock(c,x,y,t,colors,radius){
+    const [edge,light,core]=colors,f=1-t
+    c.save();c.translate(x,y);c.globalAlpha*=f
+    const r=radius*(1-f**3)
+    halo(c,0,0,110+72*f,light)
+    if(r>0)circle(c,0,0,r,light,16*f)
+    for(let i=0;i<12;i++){
+      const a=.03
+      arc(c,r+21,a,a+.34,edge,9*f);arc(c,r+21,a,a+.34,core,5*f)
+      c.rotate(tau/12)
+      const h=(i%3===0?1.55:1.22)*r
+      if(i%3===0)star(c,0,h,28*f,core)
+      else shape(c,[[-6*f,r],[0,h],[6*f,r]],core)
     }
     c.restore()
   }
   function impact(c,d,x,y,age,still=false){
-    if(age<0||age>=.55)return
-    if(still){if(age<.22)circle(c,x,y,55,palette(d)[2],6);return}
-    const t=age/.55,f=1-t,[edge,light,core]=palette(d)
+    const life=.76
+    if(age<0||age>=life)return
+    const t=age/life,f=1-t,colors=palette(d),[edge,light,core]=colors
     c.save();c.lineJoin='round';c.lineCap='round'
-    if(d===0){
-      for(let i=-1;i<=1;i++)burst(c,x+i*74,y+Math.abs(i)*23,age+.047*(1-i),0,1.2)
-    }else if(d===2){
-      c.globalAlpha=f
-      for(let i=0;i<7;i++){
-        const a=i*tau/7+.26,r=106+103*Math.sqrt(t)
-        bolt(c,x,y,r*Math.sin(a),r*Math.cos(a),Math.floor(t*10)+i,9*f)
-      }
-    }else if(d===1){
-      c.globalAlpha=f
-      for(let i=0;i<12;i++){
-        c.save();c.translate(x,y);c.rotate(i*tau/12+.2)
-        const r=125+Math.sqrt(t)*(82+i%3*33)
-        const ray=[[0,r*.29],[11,r*.6],[-4,r*.69],[0,r]]
-        line(c,ray,edge,15*f);line(c,ray,core,7*f);c.restore()
-      }
-      c.save();c.translate(x,y);c.scale(1,.32);circle(c,0,0,64+244*Math.sqrt(t),light,25*f);c.restore()
+    if(still){
+      if(age<.28)circle(c,x,y,65,core,7)
+      c.restore();return
     }
-    burst(c,x,y,age,d,d===1?2.08:1.45);c.restore()
+    shade(c,x,y+244,692,.57*f*f)
+    if(d===0){
+      for(let i=0;i<3;i++){
+        const u=clamp((age+.13-.065*i)/.58)
+        if(u===1)continue
+        const px=x+(i-1)*95,py=y+(i%2?35:-25)
+        shock(c,px,py,u,splits[i],104)
+        burst(c,px,py,u*.45,d,1.48)
+      }
+    }else if(d===2){
+      c.save();c.globalAlpha*=f
+      for(let i=0;i<9;i++){
+        const a=i*tau/9+.26,r=118+147*Math.sqrt(t)
+        bolt(c,x,y,r*Math.sin(a),r*Math.cos(a),Math.floor(t*7)+i,12*f)
+      }
+      c.restore()
+      shock(c,x,y,t,colors,145)
+    }else if(d===1){
+      c.save();c.globalAlpha*=f
+      for(let i=0;i<16;i++){
+        c.save();c.translate(x,y);c.rotate(i*tau/16+.2)
+        const r=135+Math.sqrt(t)*(97+i%3*42)
+        const ray=[[0,r*.29],[11,r*.6],[-4,r*.69],[0,r]]
+        line(c,ray,edge,17*f);line(c,ray,core,6*f)
+        c.translate(12,r);c.rotate(i+t*10)
+        const chunk=12*f+5
+        shape(c,[[0,-chunk*1.7],[-chunk,0],[-chunk*.33,chunk],[chunk,chunk*.34]],edge)
+        shape(c,[[0,-chunk*1.3],[-chunk*.53,0],[chunk*.77,chunk*.3]],light)
+        c.restore()
+      }
+      c.restore()
+      ring(c,x,y,70+341*Math.sqrt(t),0,colors,f)
+      shock(c,x,y,t,colors,191)
+    }else shock(c,x,y,t,colors,133)
+    burst(c,x,y,age,d,d===1?2.37:1.68)
+    c.restore()
   }
-  return {events,contact,tick,burst,spark,trail,attack,impact}
+  // One charm per companion. Elemental colors are independent of the first
+  // drum so a pet can help without implying that the attack type changed.
+  const charms=[
+    ['#bd310e','#ff9918'],['#94137f','#ff8cc7'],['#006138','#89ee39'],
+    ['#6531bb','#efa6ff'],['#0b7659','#fece35'],['#14438c','#71f1ec'],
+    ['#973513','#fec139'],['#0a5899','#2ff7d0'],['#9d2c41','#ff9a52'],
+    ['#3a55bd','#8bdfff'],['#2741a7','#40fff2'],['#9c0a38','#ff601d'],['#5417a8','#e89cff']
+  ]
+  function motif(c,id,color){
+    const dot=(x,y,r)=>circle(c,x,y,r,color)
+    if(id===0||id===4){
+      dot(0,9,12);dot(-9,13,7);dot(9,13,7)
+      for(const side of [-1,1]){dot(17*side,-4,5);dot(7*side,-13,6)}
+    }else if(id===1||id===5){
+      dot(0,9,15)
+      for(const side of [-1,1]){
+        c.save();c.translate(9*side,-9);c.rotate(.28*side);c.scale(.45,1)
+        dot(0,0,15);c.restore()
+      }
+    }else if(id===2){
+      for(let i=0;i<4;i++){c.rotate(tau/4);dot(0,12,10)}
+    }else if(id===3){
+      c.beginPath();c.moveTo(10,-20)
+      c.bezierCurveTo(-29,-27,-29,32,19,17);c.bezierCurveTo(-7,16,-9,-11,10,-20)
+      c.fillStyle=color;c.fill();star(c,13,-4,10,color)
+    }else if(id===6){
+      shape(c,[[-15,-2],[-12,13],[0,22],[12,13],[15,-2]],color)
+      line(c,[[-17,-9],[0,-13],[17,-9]],color,8);line(c,[[0,-10],[2,-21]],color,4)
+    }else if(id===7){
+      seal(c,0,0,14,color,6,.9)
+      for(const pt of [[-16,-15],[16,-15],[-14,14],[14,14],[0,-19]])dot(...pt,4)
+    }else if(id===8){
+      shape(c,[[-20,-20],[-5,-10],[5,-10],[20,-20],[17,6],[0,19],[-17,6]],color)
+    }else if(id===9){
+      dot(0,-3,13);dot(-12,4,9);dot(12,4,9);line(c,[[-10,9],[11,9]],color,8)
+    }else if(id===10){
+      for(let i=0;i<6;i++){
+        c.rotate(tau/6);line(c,[[0,0],[0,21]],color,4)
+        line(c,[[-6,17],[0,11],[6,17]],color,4)
+      }
+    }else if(id===11){
+      shape(c,[[-3,-24],[10,0],[16,-11],[19,5],[8,19],[-10,18],[-19,4],[-13,-8],[-9,0]],color)
+    }else seal(c,0,0,24,color)
+  }
+  function assist(c,petId,level,x,y,X,Y,age,still=false){
+    if(age<0||age>=1.05)return
+    const colors=[...(charms[petId]||charms[0]),'#fffbd6'],[edge,light,core]=colors
+    const rank=Math.max(1,Math.min(3,level||1)),power=.93+.12*rank
+    const p=clamp(age/.38),t=clamp((age-.38)/.67),f=1-t
+    c.save();c.lineCap='round';c.lineJoin='round'
+    if(still){
+      if(age<.6){circle(c,X,Y,35,edge,7);circle(c,X,Y,35,core,4)}
+      c.restore();return
+    }
+    // The end point can follow a rolling marble or remain at the pocket.
+    const bend=Math.min(115,Math.hypot(X-x,Y-y)*.34)
+    const path=u=>[x+(X-x)*u,y+(Y-y)*u-Math.sin(Math.PI*u)*bend]
+    if(age<.49){
+      const q=age/.49
+      ring(c,x,y,42+q*84,0,colors,1-q)
+      const [ax,ay]=path(p)
+      shade(c,ax,ay,239,.51*(1-q))
+      wake(c,path,p,.67*(1-clamp(t*6))+.001,26*power,colors)
+      if(p<1){
+        c.save();c.translate(ax,ay)
+        const size=(.82+.65*Math.sin(p*Math.PI))*power
+        c.scale(size,size);c.rotate(Math.sin(p*tau)*.28)
+        halo(c,0,0,85,light)
+        circle(c,0,0,36,light,6)
+        circle(c,0,0,32,edge);circle(c,0,0,32,core,3)
+        motif(c,petId,core);star(c,24,-24,14,light)
+        for(let i=0;i<rank+1;i++){
+          const a=i*tau/(rank+1)+p*2.88
+          arc(c,43,a,a+.75,core,3)
+          star(c,43*Math.cos(a),43*Math.sin(a),8,core)
+        }
+        c.restore()
+      }
+    }
+    if(p===1){
+      c.translate(X,Y)
+      const r=36+(1-f*f)*74*power
+      c.globalAlpha*=f
+      circle(c,0,0,r,edge,10*f);circle(c,0,0,r,core,4*f)
+      for(let i=0;i<3;i++){
+        const a=i*tau/3+t*2
+        arc(c,r+12,a,a+1.46,light,10*f)
+        c.save();c.translate(Math.cos(a)*r,Math.sin(a)*r)
+        c.scale(.72*power,.72*power);circle(c,0,0,27,edge);circle(c,0,0,27,light,3)
+        motif(c,petId,core);c.restore()
+      }
+      for(let i=0;i<5+rank*2;i++){
+        const a=i*2.4-t*1.8,k=r+16+(i%3)*14
+        star(c,Math.cos(a)*k,Math.sin(a)*k,16*f,core)
+      }
+    }
+    c.restore()
+  }
+  return {events,contact,tick,burst,spark,trail,attack,impact,assist}
 })()
 if(typeof module!=='undefined')module.exports=Combat
 
@@ -662,7 +915,7 @@ const Feedback = (() => {
   const notes = [1, 9/8, 5/4, 3/2, 5/3]
   const gaps = { peg: 68, wall: 105, drum: 76, boss: 100, pocket: 55, switch: 50,
     wind: 160, spring: 145, star: 68, bubble: 90, pop: 100, center: 110,
-    cuddle: 420, nibble: 260, nap: 520 }
+    cuddle: 420, nibble: 260, nap: 520, assist: 500 }
 
   // Each layer is [start ms, duration ms, amplitude, initial Hz, final Hz, swell].
   // Zero frequency is a short filtered noise transient. Keep each cue in one buffer.
@@ -693,19 +946,25 @@ const Feedback = (() => {
     launch: [[0, 76, .116, 320, 167], [10, 129, .112, 0], [18, 178, .09, 535, 1160]],
     pocket: [...bell(0, 784), ...bell(68, 1046)],
     // Flight only. The hit sound is triggered separately when the projectile lands.
-    comet: [[0, 393, .11, 0, 0, true], [15, 402, .095, 392, 1046, true],
-      [42, 386, .036, 587, 1568, true], ...bell(4, 784, .58)],
-    split: [[0, 405, .09, 0, 0, true], ...splitNote(0, 659), ...splitNote(82, 784), ...splitNote(164, 1046)],
-    strike: [[0, 361, .13, 188, 72], [0, 133, .13, 0],
-      [15, 452, .15, 98, 294, true], [55, 410, .073, 196, 588, true],
-      [88, 396, .18, 0, 0, true], [222, 256, .066, 392, 784, true]],
-    bolt: [[0, 407, .11, 0, 0, true], [0, 274, .064, 392, 1568, true],
+    comet: [[0, 392, .14, 0, 0, true], [15, 451, .13, 392, 1046, true],
+      [84, 410, .058, 587, 1568, true], ...bell(4, 784, .66)],
+    split: [[0, 454, .095, 0, 0, true], ...splitNote(0, 659), ...splitNote(113, 784), ...splitNote(228, 1046)],
+    strike: [[0, 361, .15, 188, 72], [0, 133, .13, 0],
+      [15, 507, .17, 98, 294, true], [55, 471, .10, 196, 588, true],
+      [88, 432, .21, 0, 0, true], [253, 277, .073, 392, 784, true], [246, 147, .15, 296, 99]],
+    bolt: [[0, 462, .13, 0, 0, true], [0, 274, .073, 392, 1568, true],
       [26, 148, .115, 1976, 659], [28, 65, .17, 0], [138, 125, .09, 2637, 988],
-      [226, 211, .14, 1397, 196], [226, 128, .21, 0], [288, 144, .08, 2093, 370]],
+      [226, 211, .14, 1397, 196], [226, 128, .22, 0], [288, 143, .10, 2093, 370],
+      [365, 119, .16, 0], [365, 169, .096, 2637, 494]],
+    // Launch flourish and a resolving bell timed to the charm arriving at .38 s.
+    assist: [[0, 185, .105, 523, 880, true],...bell(12, 659, .72),
+      [100, 270, .083, 784, 1568, true], ...bell(122, 988, .7),
+      ...bell(370, 1318, .92), ...bell(370, 659, .71)],
     zap: [[0, 120, .106, 1661, 514], [41, 179, .121, 2350, 740], [0, 157, .084, 0]],
     whoosh: [[0, 332, .14, 0], [15, 303, .087, 317, 940], [54, 231, .042, 529, 1318]],
-    hit: thud(.88),
-    smash: [...thud(1), [38, 329, .133, 138, 59], ...bell(34, 523, .87)],
+    hit: [...thud(.93), [34, 284, .074, 392, 196], ...bell(73, 784, .64)],
+    smash: [...thud(1), [38, 410, .152, 138, 59], ...bell(34, 523, .87),
+      [91, 208, .112, 334, 98], [99, 175, .147, 0]],
     win: [...thud(.85), ...bell(44, 523), ...bell(134, 660), ...bell(219, 784), ...bell(306, 1046)],
     party: [...bell(0, 660), ...bell(80, 784), ...bell(158, 988), ...bell(226, 1318)],
     portal: [[0,196,.121,1290,363],[130,240,.09,320,1536],...bell(226,1318,.62)],
@@ -718,6 +977,17 @@ const Feedback = (() => {
     reward: [...bell(0,1175,.8),...bell(110,1480),...bell(236,1760),...bell(590,2349,.74)],
     fanfare: [...bell(0,784),...bell(101,784),...bell(218,988),...bell(335,1175),...bell(612,1568),...bell(612,784)],
     tour: [...bell(0,659),...bell(134,784),...bell(268,988),...bell(466,1318),...bell(690,1568),...bell(948,2093),...bell(948,1046)]
+  }
+  // Keep each impact in one voice. This preserves all three beats even when
+  // a point pickup and a pet call have already taken two mixer slots.
+  const splitHit=[...thud(.84),...bell(11,784,.64),[65,125,.157,490,260],
+    ...bell(78,988,.7),[137,186,.117,554,220],...bell(151,1318,.73)]
+  const boltHit=[...thud(.9),[16,100,.17,0],[16,132,.091,2349,588],
+    [111,185,.16,0],[111,166,.089,1568,294],[218,146,.07,988,110]]
+  cues.splitHit=splitHit
+  cues.boltHit=boltHit
+  for(const [key,hit] of [['splitWin',splitHit],['boltWin',boltHit],['strikeWin',cues.smash]]){
+    cues[key]=[...hit,...bell(190,660),...bell(266,784),...bell(329,1046)]
   }
   function synth(name) {
     const length = Math.max(...cues[name].map(([at, ms]) => at + ms))
@@ -868,7 +1138,12 @@ const Feedback = (() => {
       if (last.has(group) && time - last.get(group) < (gaps[name] || 32)) return
       last.set(group, time)
       const index = Math.abs(detail.index | 0) % notes.length
-      const rate = name === 'peg' || name === 'center' ? notes[index] : name === 'drum' ? [1, 1.25, 1.5][index % 3] : 1
+      let rate = 1
+      if (name === 'peg' || name === 'center') rate = notes[index]
+      if (name === 'drum') rate = [1, 1.25, 1.5][index % 3]
+      if (name === 'assist') rate = [1, 1.059, .944, 1.122, .891][index]
+      if (name === 'hit') name = ['splitHit','smash','boltHit'][detail.drum] || name
+      else if (name === 'win') name = ['splitWin','strikeWin','boltWin'][detail.drum] || name
       const volume = Number.isFinite(detail.speed) ? .38 + .62 * Math.min(1, Math.abs(detail.speed)/830) : 1
       try { player.play(name, volume, rate) }
       catch (_) {
@@ -1212,11 +1487,154 @@ if(typeof module!=='undefined')module.exports=CompanionMotion
 <script>
 'use strict'
 
+// Adventure scores and inventory share the same transaction as a paid ball.
+// Nothing in the live physics callback is allowed to modify the saved run.
+const Loot=(()=>{
+  const names=['木材','星砂','灵晶']
+  const amount=n=>Number.isSafeInteger(n)&&n>=0?n:0
+  const counts=arr=>names.map((_,i)=>amount(arr&&arr[i]))
+  function has(d,price){
+    return Array.isArray(price)&&price.length===3&&names.every((_,i)=>
+      price[i]===amount(price[i])&&amount(d.materials&&d.materials[i])>=price[i])
+  }
+  function spend(d,price){
+    if(!has(d,price))return false
+    d.materials=counts(d.materials).map((v,i)=>v-price[i])
+    return true
+  }
+  function grant(d,items){
+    d.materials=counts(d.materials).map((v,i)=>Math.min(Number.MAX_SAFE_INTEGER,v+amount(items[i])))
+    return items
+  }
+  const cost=values=>counts(values).map((v,i)=>v?names[i]+'×'+v:'').filter(Boolean).join(' ')
+  const bag=d=>counts(d.materials).map((v,i)=>names[i]+' '+v).join(' · ')
+  const skillPower=level=>[8,14,20][level-1]||8
+  const skillGain=(d,id)=>skillPower(d.skillLevels&&d.skillLevels[id])
+  const castNames=['烈焰爪','月光跃','荷叶弹','桂月斩','焰莲印','雨露铃','松果雨','潮汐盾','流沙刃','云绒弹','寒冰星','龙焰','星河落']
+  const trait=id=>[1,2,4,3,5,6,4,2,1,2,4,1,2][id]||1
+  const traitText=id=>['追击+12','吸星+45','每钉+2'].filter((_,i)=>trait(id)&(1<<i)).join(' ')
+  const rules=[
+    ['金果采集','撞金果钉',3,'每颗金果首次撞亮，能量 +8'],
+    ['潮汐宝湾','进蓝色洞',2,'蓝色洞倍率 +2，每球换一对'],
+    ['沙丘跳板','触发跳板',2,'首碰箭头向上弹起，能量 +6'],
+    ['追风流星','收集星星',6,'星星吸附范围扩大，每颗额外 +6'],
+    ['双色冰棱','交替撞冰钉',5,'撞亮冰钉 +5，目标颜色随之切换'],
+    ['熔火连弹','引爆熔心',2,'单球每撞 4 次弹钉，能量 +12'],
+    ['星鼓共鸣','撞星环鼓',1,'撞中星环鼓，中央洞至少 ×10']
+  ]
+  function stage(n){
+    const ordinal=n-1-Math.floor((n-1)/5),cycle=Math.floor(ordinal/7)
+    const id=(ordinal+cycle*2)%7
+    const [name,brief,baseGoal,hint]=rules[id]
+    // Raise the two objectives that otherwise complete almost automatically on repeat boards.
+    const goal=baseGoal+(cycle&&id===3?4:cycle&&id===2?1:0)
+    const rich=n%5===0?(n/5-1)%3:[0,1,0,1,2,0,2][ordinal%7]
+    return {id,name,brief,goal,hint,rich,cycle}
+  }
+  function run(n,old={}){
+    return {n,points:amount(old.points),count:amount(old.count),mask:amount(old.mask)&0x7fffffff,
+      aimed:amount(old.aimed),turn:amount(old.turn)}
+  }
+  function init(d,old={}){
+    d.materials=counts(old.materials)
+    d.bestStages={}
+    for(const k of Object.keys(old.bestStages||{})){
+      if(amount(+k)&&+k<=amount(old.stage)&&amount(old.bestStages[k]))d.bestStages[+k]=old.bestStages[k]
+    }
+    d.lootRun=old.lootRun&&old.lootRun.n===old.run&&amount(old.run)?run(old.run,old.lootRun):null
+  }
+  function plan(n,progress,gear){
+    const def=stage(n),track=run(n,progress&&progress.n===n?progress:{})
+    // Mark the same physical pegs that will be tested by the simulation.
+    const order=gear.pegs.map((_,i)=>i)
+    let seed=(n*41+def.cycle*7)>>>0
+    for(let j=order.length-1;j>0;j--){
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0
+      const k=seed%(j+1)
+      ;[order[j],order[k]]=[order[k],order[j]]
+    }
+    const marked=order.slice(0,def.id===0?7:6)
+    const tide=track.turn%2,drum=(track.turn+def.cycle)%3
+    const aim=30+((n*17+track.turn*23)%51)
+    return {...def,track,marked,tide,drum,aim,precision:false,lit:false,contacts:0}
+  }
+  function start(q,body,power){
+    if(q.id===3)body.magnet=40
+    q.precision=q.track.n>1&&Math.abs(Math.round(power*100)-q.aim)<=8
+  }
+  function active(q,i){
+    if(q.id===0)return q.marked.includes(i)&&!(q.track.mask&(1<<i))
+    if(q.id===2)return q.marked.includes(i)&&!q.lit
+    if(q.id===4)return i%2===q.track.count%2
+    return false
+  }
+  function touch(q,b,type,i){
+    const r=q.track,peg=type==='peg'
+    let gain=0
+    if(peg)q.contacts++
+    if(peg&&active(q,i)){
+      if(q.id===0){r.mask|=1<<i;gain=8}
+      if(q.id===2){
+        if(b.body.age>=6.5)return 0
+        b.body.vy=Math.min(b.body.vy,-670)
+        q.lit=true;gain=6
+      }
+      if(q.id===4)gain=5
+    }else if(q.id===3&&type==='star')gain=6
+    else if(q.id===5&&peg&&q.contacts%4===0)gain=12
+    else if(q.id===6&&type==='drum'&&i===q.drum&&!q.lit){q.lit=true;gain=10}
+    if(gain)r.count++
+    return gain
+  }
+  const tideAt=(q,i)=>q.id===1&&(i===q.tide||i===4-q.tide)
+  function settle(d,n,won,stars,points,goal){
+    const {rich}=stage(n),previous=d.bestStages[n]||0
+    const first=won&&n===d.stage,record=won&&points>previous
+    const items=won?[2,2,1]:[0,0,0]
+    if(won){
+      items[rich]+=2
+      if(first)for(let i=0;i<3;i++)items[i]++
+      if(stars===3)items[1]++
+      if(goal)items[2]++
+      if(record&&previous)items[2]++
+      grant(d,items)
+      if(record)d.bestStages[n]=points
+    }
+    d.lootRun=null
+    return {points,previous,best:d.bestStages[n]||0,first,record,items,goal}
+  }
+  function bank(d,q,a){
+    const r=q.track
+    r.turn++
+    if(q.precision)r.aimed++
+    r.points+=a.score+(q.precision?60:0)
+    if(!a.win&&!a.lost){d.lootRun=run(r.n,r);return}
+    const goal=r.count>=q.goal
+    const extra=a.win?d.stock*120+(goal?300:0):0
+    const result=settle(d,r.n,a.win,a.stars,r.points+extra,goal)
+    result.aimed=r.aimed
+    result.raw=r.points-60*r.aimed
+    result.extra=extra
+    return result
+  }
+  return {names,has,spend,grant,cost,bag,skillPower,skillGain,castNames,trait,traitText,stage,init,plan,start,active,touch,tideAt,bank,settle}
+})()
+if(typeof module!=='undefined')module.exports=Loot
+
+</script>
+<script>
+'use strict'
+
 // Wild species have local ids 0..6, matching their home tables. Equipment
 // slots 0..5 belong to the original three pets and their hybrids.
 const Wild = (() => {
   const worlds = (typeof module === 'undefined' ? Levels : require('./levels.js')).list
   const Body = typeof module==='undefined' ? CompanionBody : require('./companion-body.js')
+  const LootRules = typeof module==='undefined' ? Loot : require('./loot.js')
+  // Growth registers all species, including these seven, during startup.
+  // Only look it up after registration when the training UI is opened.
+  const training = () => typeof module==='undefined' ? Growth : require('./growth.js')
+  const adoptCost=[2,1,1],evolveCost=[2,2,2]
   const names = ['松鼠','小海龟','耳廓狐','云朵羊','企鹅','小火龙','星星精灵']
   const evolved = ['松果骑士','碧海神龟','流沙灵狐','云梦绵羊','极光帝企鹅','赤焰飞龙','星愿精灵']
   const treats = ['松果','海草','蜜枣','棉花糖','小银鱼','火龙果','星星糖']
@@ -1228,10 +1646,11 @@ const Wild = (() => {
   const get = (d,id) => d.wild && d.wild[id] || blank
   const owned = (d,id) => valid(id) && get(d,id).stage>0
   const affection = (d,id) => valid(id) ? get(d,id).heart : 0
-  const available = (d,id) => !owned(d,id) && affection(d,id)===6
+  const homeCleared = (d,id) => !!(d.clears&&d.clears[id]>0)
+  const available = (d,id) => !owned(d,id) && affection(d,id)===6 && homeCleared(d,id) && LootRules.has(d,adoptCost)
   const name = (d,id) => get(d,id).stage===2 ? evolved[id] : names[id]
   const shiny = (d,id) => valid(id) && get(d,id).stage===2 && get(d,id).marks===3
-  const ready = (d,id) => valid(id) && get(d,id).stage===1 && get(d,id).xp===5 && get(d,id).marks===1
+  const ready = (d,id) => valid(id) && get(d,id).stage===1 && get(d,id).xp===5 && get(d,id).marks===1 && LootRules.has(d,evolveCost)
 
   function init(d,old={}) {
     d.wild=names.map((_,id)=>{
@@ -1266,12 +1685,12 @@ const Wild = (() => {
     return true
   }
   function adopt(d,id) {
-    if (!available(d,id)) return false
+    if (!available(d,id)||!LootRules.spend(d,adoptCost)) return false
     change(d,id,{stage:1})
     return true
   }
   function evolve(d,id) {
-    if (!ready(d,id)) return false
+    if (!ready(d,id)||!LootRules.spend(d,evolveCost)) return false
     change(d,id,{stage:2,marks:0,miss:0})
     return true
   }
@@ -1313,7 +1732,7 @@ const Wild = (() => {
       const n=gain(s,id,p)
       if (!n) return
       change(d,id,{heart:p.heart+n,bait:false})
-      text=p.heart+n===6 ? '可收养' : !p.heart ? '初遇' : '好感 +'+n
+      text=p.heart+n===6 ? available(d,id)?'可收养':'好感满' : !p.heart ? '初遇' : '好感 +'+n
     } else {
       const target=p.stage===2 ? 3 : 1
       if (s.leader!==id+6 || p.marks>=target) return
@@ -1341,7 +1760,7 @@ const Wild = (() => {
   ]
   function assist(d,id,stage=get(d,id).stage) {
     const [energy,center,peg,power]=skills[id][stage===2 ? 2 : 1]
-    return {energy,center,peg,wild:id,power}
+    return {energy:energy+3*(training().skillLevel(d,id+6)-1),center,peg,wild:id,power}
   }
   function extra(perk,b,type,value) {
     if (!perk || !value || !valid(perk.wild)) return 0
@@ -1371,9 +1790,11 @@ const Wild = (() => {
   function goalHint(d,id,p) {
     if (!enabled(d)) return '击败首位首领，开启野生奇遇'
     if (available(d,id)) return '好感已满，可以收养'
+    if (!p.stage&&p.heart===6) return !homeCleared(d,id)?'先通关'+worlds[id].name:'收养需要 '+LootRules.cost(adoptCost)
     const home=worlds[id].name
     if (!p.stage) return home+'碰钉两次 +1，'+tricks[id]+' +2'+(p.bait?'，食物额外 +1':'')
     if (ready(d,id)) return '带队完成，可以进化'
+    if (p.stage===1&&p.xp===5&&p.marks===1)return '进化需要 '+LootRules.cost(evolveCost)
     if (shiny(d,id)) return '已解锁异色，可切换外观'
     const needs=[]
     if (p.stage===1 && p.xp<5) needs.push('再带队 '+(5-p.xp)+' 次')
@@ -1384,8 +1805,9 @@ const Wild = (() => {
   function effect(d,id,stage=get(d,id).stage) {
     const p=get(d,id)
     const {energy,center,peg,power}=assist(d,id,stage)
-    const base=energy>10 ? '初始能量 +'+(energy-10) : peg>1 ? '碰钉能量 ×'+peg : '开场中央洞至少 ×'+center
-    const skill=base+'、'+skills[id][0]+' +'+power
+    const base=peg>1 ? '碰钉能量 ×'+peg : center>3 ? '开场中央洞至少 ×'+center : '初始能量 +'+(energy-10)
+    const bonus=energy>10&&(center>3||peg>1)?' · 初始 +'+(energy-10):''
+    const skill=base+bonus+'、'+skills[id][0]+' +'+power
     return {name:stage===2 ? evolved[id] : names[id],skill,hint:goalHint(d,id,p),
       stage:p.stage,shiny:shiny(d,id)}
   }
@@ -1399,6 +1821,7 @@ const Wild = (() => {
     s.wildId=valid(id) ? id : 0
     s.wildPreview=-1
     s.wildReveal=null
+    s.skillStudy=null
     s.albumPose=null
     s.panel='wild'
     return true
@@ -1406,6 +1829,7 @@ const Wild = (() => {
   function dismiss(game) {
     const s=game.s
     if (s.panel!=='wild') return false
+    if(s.skillStudy){s.skillStudy=null;s.albumPose=null;return true}
     s.wildReveal=null
     s.albumPose=null
     s.panel=s.wildFrom || ''
@@ -1417,11 +1841,13 @@ const Wild = (() => {
   }
   const form = i => [235+235*i,1009,218,108]
   const left=[298,1404,323,110], right=[642,1404,323,110]
+  const wildSkill=[603,900,391,81]
   const showing = s => s.progress.still || s.wildReveal.skip ? 1 :
     Math.max(0,Math.min(1,((s.collectionTime||0)-s.wildReveal.at)/1.08))
   function tap(game,x,y) {
     const {s}=game,d=s.progress,id=s.wildId
     if (s.panel!=='wild') return false
+    if(s.skillStudy)return studyTap(game,x,y)
     const inside=([cx,cy,w,h])=>Math.abs(x-cx)<=w/2 && Math.abs(y-cy)<=h/2
     if (s.wildReveal) {
       if (showing(s)<1) s.wildReveal.skip=true
@@ -1445,6 +1871,7 @@ const Wild = (() => {
       if (game.cue) game.cue('switch')
       return true
     }
+    if (inside(wildSkill)) return openStudy(game,id+6)
     if (inside(left)) {
       if (!owned(d,id)) return dismiss(game)
       if (d.pet!==id+6) {
@@ -1681,6 +2108,73 @@ const Wild = (() => {
     c.moveTo(819,194); c.lineTo(791,222)
     c.strokeStyle=cream; c.lineWidth=9; c.stroke()
   }
+  // Both albums share the same training screen and payment path. Keep the
+  // selected species fixed while it is open, including during a form preview.
+  function openStudy(game,id){
+    if(!training().owned(game.s.progress,id))return false
+    game.s.skillStudy={id,trained:false}
+    game.s.albumPose=null
+    if(game.cue)game.cue('switch')
+    return true
+  }
+  function studyTap(game,x,y){
+    const {s}=game,d=s.progress,v=s.skillStudy
+    const inside=([cx,cy,w,h])=>Math.abs(x-cx)<=w/2&&Math.abs(y-cy)<=h/2
+    if(inside(left)||inside([805,208,128,128])||!inside([470,825,836,1400])||
+       (inside(right)&&(v.trained||training().skillLevel(d,v.id)===3))){
+      s.skillStudy=null
+      s.albumPose=null
+    }else if(inside([470,516,344,361])){
+      nextPose(s)
+      if(game.cue)game.cue('switch')
+    }else if(inside(right)&&training().upgrade(d,v.id)){
+      v.trained=true
+      v.at=s.collectionTime||0
+      game.save()
+      if(game.cue)game.cue('evolve')
+    }
+    return true
+  }
+  function skillButton(c,d,id,bounds){
+    const [x,y,w,h]=bounds,lv=training().skillLevel(d,id)
+    const on=training().canUpgrade(d,id)
+    box(c,[x,y+4,w,h],31,'#743016')
+    box(c,bounds,31,wash(c,y-h/2,h,'#2da181','#095961'),cream,3)
+    text(c,LootRules.castNames[id]+' '+lv+'级  ·  '+(lv<3?'升级 ›':'查看 ›'),x-(on?12:0),y,34,cream,w-55)
+    if(on){dot(c,x+w/2-29,y,17,'#ef540b',gold,3);text(c,'↑',x+w/2-29,y-1,24,cream)}
+  }
+  function study(c,art,s){
+    const d=s.progress,v=s.skillStudy,id=v.id,T=training()
+    const lv=T.skillLevel(d,id),price=T.skillCost(d,id),can=T.canUpgrade(d,id)
+    const age=v.trained?Math.max(0,s.collectionTime-v.at):0
+    const t=d.still?0:s.collectionTime||0
+    frame(c,LootRules.castNames[id],T.name(d,id)+'  ·  '+(v.trained?'技能升至 '+lv+' 级':'领队技能 '+lv+' 级'),true)
+    aura(c,470,513,257,lv===3)
+    preview(c,art,s,id,Body.form(d,id),470,496,319)
+    for(let i=0;i<9;i++){
+      const a=i*pi*2/9+.53*t
+      const r=206+(v.trained&&!d.still?71*Math.sin(pi*Math.min(1,age)):0)
+      glint(c,470+Math.cos(a)*r,513+Math.sin(a)*r*.8,12+6*Math.sin(i*2+t*4),i%2?cream:'#ffac15')
+    }
+    text(c,'主线每球第 3 次有效碰撞时发动',470,722,34,leaf)
+    text(c,LootRules.traitText(id),470,767,33,'#b44713')
+    text(c,'点亮三色鼓，下一球另获领队助攻',470,815,29,ink)
+    for(let i=1;i<=3;i++){
+      const y=893+(i-1)*95,selected=i===lv
+      box(c,[470,y,695,82],31,selected?wash(c,y-42,84,'#299880','#105760'):'#fff6d2',
+        selected?gold:'#e9aa4a',4)
+      const color=selected?cream:ink
+      text(c,i+' 级',208,y,35,color)
+      text(c,'能量 +'+LootRules.skillPower(i),449,y,36,color)
+      text(c,i===1?'基础助攻':'助攻初始 +'+3*(i-1),691,y,30,color)
+      if(selected)glint(c,285,y,13,gold)
+    }
+    text(c,v.trained?'升级成功，下一球起生效':!price?'技能已达满级':'升级消耗  '+LootRules.cost(price),470,1183,39,leaf)
+    text(c,'持有  '+LootRules.bag(d),470,1247,32,ink,686)
+    if(!can&&price&&!v.trained)text(c,'通关收集材料，达成目标可多得灵晶',470,1302,28,'#9b4111')
+    button(c,left,'返回图鉴',true)
+    button(c,right,v.trained||!price?'完成':can?'升至 '+(lv+1)+' 级':'材料不足',v.trained||!price||can)
+  }
   function showReveal(c,art,s,id,t) {
     const d=s.progress,first=s.wildReveal.adopt
     frame(c,first?'收养成功':'进化成功',first?'新的伙伴已经搬进家园':'领队助攻技能提升',false)
@@ -1744,31 +2238,37 @@ const Wild = (() => {
     const d=s.progress,p=get(d,id),home=worlds[id].name
     const current=d.pet===id+6
     if (!p.stage) {
-      for (let i=0;i<6;i++) heart(c,302+67*i,1143,23,i<p.heart)
-      const hint=available(d,id)?'好感已满，邀请它加入家园吧':
-        p.bait?treats[id]+'已放好，下次获得好感额外 +1':'放置'+treats[id]+'可额外 +1，满 6 点收养'
-      text(c,hint,470,1217,34,ink,696)
-      text(c,'手动球碰钉 2 次 +1   ·   '+tricks[id]+' +2，取最高',470,1274,30,leaf,690)
+      for (let i=0;i<6;i++) heart(c,179+49*i,1135,18,i<p.heart)
+      text(c,homeCleared(d,id)?'家乡已通关':'需通关'+home,619,1136,31,leaf,345)
+      const hint=p.heart===6?'好感已满，收养需 '+LootRules.cost(adoptCost):
+        p.bait?treats[id]+'已放好，下次获得好感额外 +1':'放置'+treats[id]+'可额外 +1，好感满 6 点后收养'
+      text(c,hint,470,1186,33,ink,680)
+      text(c,p.heart===6?'持有  '+LootRules.bag(d):'碰钉 2 次 +1   ·   '+tricks[id]+' +2，取最高',470,1241,30,leaf,680)
+      if(p.heart<6)text(c,'收养消耗  '+LootRules.cost(adoptCost),470,1286,28,ink,670)
       const back={gallery:'图鉴',home:'家园',town:'小镇'}[s.wildFrom]||'机台'
       button(c,left,'返回'+back,true)
-      const title=available(d,id)?'收养':p.bait?'已放置':resting(s)?'放置'+treats[id]:'落球后放置'
-      button(c,right,title,available(d,id) || !p.bait && resting(s))
+      const title=p.heart===6?available(d,id)?'收养':homeCleared(d,id)?'材料不足':'需通关家乡':p.bait?'已放置':resting(s)?'放置'+treats[id]:'落球后放置'
+      button(c,right,title,p.heart===6?available(d,id):!p.bait&&resting(s))
     } else {
       const goal=p.stage===1 ? 1 : 3
       const title=goal===1?'进化条件   ·   带队 '+p.xp+'/5   ·   印记 '+p.marks+'/1':
         shiny(d,id)?'异色已解锁   ·   '+(p.alt?'正在使用异色':'正在使用原色'):'异色条件   ·   印记 '+p.marks+'/3'
-      text(c,title,470,1144,37,leaf,676)
+      text(c,title,470,1137,35,leaf,676)
       const done=goal===p.marks
-      if (done) {
-        text(c,shiny(d,id)?'切换外观会同步更新机台和家园':
-          ready(d,id)?'印记已点亮，带队历练完成！':'任意机台再带队出击 '+(5-p.xp)+' 次即可进化',470,1216,33)
-        text(c,shiny(d,id)?'外观不会改变领队技能':'每次发射都计入领队历练',470,1274,30,'#8e4416')
+      if (goal===1){
+        text(c,done?'已集齐家乡印记，在主线带队获得历练':
+          home+'带队'+tricks[id]+'，再打 '+(3-p.miss)+' 球保底',470,1188,30,ink,682)
+        text(c,'进化需  '+LootRules.cost(evolveCost),470,1239,30,leaf)
+        text(c,'持有  '+LootRules.bag(d),470,1284,29,ink,673)
+      }else if (done) {
+        text(c,'切换外观会同步更新机台和家园',470,1216,33)
+        text(c,'外观不会改变领队技能',470,1274,30,'#8e4416')
       } else {
         text(c,'在'+home+'带队'+tricks[id]+'，得 1 枚印记',470,1216,33,ink,690)
         text(c,'若未触发，再在家乡带队 '+(3-p.miss)+' 次也能获得',470,1274,30,'#8e4416')
       }
       button(c,left,current?'当前领队':'设为领队',!current)
-      button(c,right,shiny(d,id)?p.alt?'换回原色':'换上异色':goal===1?'特殊进化':'异色未解锁',ready(d,id)||shiny(d,id))
+      button(c,right,shiny(d,id)?p.alt?'换回原色':'换上异色':goal===1?done&&p.xp===5&&!ready(d,id)?'材料不足':'特殊进化':'异色未解锁',ready(d,id)||shiny(d,id))
     }
   }
   function draw(c,art,s) {
@@ -1783,6 +2283,7 @@ const Wild = (() => {
     c.lineCap='round'
     c.fillStyle='rgba(33,12,6,.75)'
     c.fillRect(0,0,941,1672)
+    if (s.skillStudy) { study(c,art,s); c.restore(); return }
     if (s.wildReveal) { showReveal(c,art,s,id,t); c.restore(); return }
     const total=names.filter((_,i)=>owned(d,i)).length
     const colors=names.filter((_,i)=>shiny(d,i)).length
@@ -1794,12 +2295,14 @@ const Wild = (() => {
     else if (row===2) shimmer(c,265,795,209,t)
     glint(c,160,718,20,'#ffc342')
     glint(c,375,891,17,'#ffa819')
-    text(c,info.name,601,719,49,leaf,390)
+    text(c,info.name,601,706,46,leaf,390)
     const caption=isPreview && row===2 && !shiny(d,id) ? '异色预览 · 进化后攒 3 枚印记' :
       worlds[id].name+'  ·  '+(isPreview?['初始预览','进化预览','异色预览'][row]:'领队助攻')
-    text(c,caption,601,780,31,'#a24a12',396)
-    text(c,parts[0],601,843,34,ink,405)
-    text(c,parts.slice(1).join('、'),601,895,34,ink,405)
+    text(c,caption,601,754,29,'#a24a12',396)
+    text(c,parts[0],601,796,31,ink,405)
+    text(c,parts.slice(1).join('、'),601,835,31,ink,405)
+    if(p.stage)skillButton(c,d,id+6,wildSkill)
+    else text(c,'收养后学习「'+LootRules.castNames[id+6]+'」',601,902,32,leaf,386)
     for (let i=0;i<3;i++) {
       const [x,y,w,h]=form(i),on=i===row
       box(c,[x,y,w,h-8],32,on?leaf:'#f6ca79',on?'#dca344':'#e6a347',3)
@@ -1811,7 +2314,8 @@ const Wild = (() => {
     c.restore()
   }
   return {names,init,get,enabled,owned,affection,available,name,ready,shiny,feed,lure,adopt,evolve,train,toggle,
-    hit,assist,extra,effect,open,dismiss,tap,sprite,table,tableTap,draw,nextPose,preview}
+    hit,assist,extra,effect,open,dismiss,tap,sprite,table,tableTap,draw,nextPose,preview,
+    adoptCost,evolveCost,openStudy,studyTap,skillButton,study}
 })()
 if (typeof module!=='undefined') module.exports=Wild
 
@@ -1823,9 +2327,14 @@ if (typeof module!=='undefined') module.exports=Wild
 // and 6..12 the seven wild companions. All three groups train separately.
 const Growth = (() => {
   const Wildlife = typeof module==='undefined' ? Wild : require('./wild.js')
+  const LootRules = typeof module==='undefined' ? Loot : require('./loot.js')
   const names = ['橘猫','白兔','青蛙','月桂猫兔','荷焰灵猫','雨露仙兔']
   const pairs = [[0,1],[0,2],[1,2]]
   const targets = [0,3,10]
+  const unlockStages = [0,2,4]
+  const upgrades = [[0,2,1],[0,6,3]]
+  const evolution = [[1,1,1],[3,2,3]]
+  const fusionCost = [2,4,3]
   const base = id => Number.isInteger(id) && id>=0 && id<3
   const valid = id => Number.isInteger(id) && id>=0 && id<names.length
   const stage = (d,id) => d.petStages && d.petStages[id] || 1
@@ -1833,6 +2342,15 @@ const Growth = (() => {
   const xp = (d,id) => wild(id) ? Wildlife.get(d,id-6).xp : d.petXP && d.petXP[id] || 0
   const name = (d,id=d.pet) => wild(id) ? Wildlife.name(d,id-6) : names[id]
   function init(d,old={}) {
+    // Freeze legacy grants once. A new player's third shot must never look
+    // like a translated v1.1 save on the next page load.
+    d.legacyPets=Number.isInteger(old.legacyPets) && old.legacyPets>=0 ? old.legacyPets&6 : 0
+    if(old.legacyPets==null && old.skillLevels==null && old.materials==null &&
+        (old.shots>0||old.wins>0||old.stage||old.pet!=null||old.petStages||old.house||old.hybrids)){
+      d.legacyPets=2
+      if(d.shots>=3 || old.hybrids>1)d.legacyPets|=4
+    }
+    d.skillLevels=Array.from({length:13},(_,i)=>skillLevel(old,i))
     d.petStages = [0,1,2].map(i => [2,3].includes(stage(old,i)) ? stage(old,i) : 1)
     d.petXP = [0,1,2].map(i => {
       const value = Number.isSafeInteger(xp(old,i)) ? xp(old,i) : 0
@@ -1840,13 +2358,15 @@ const Growth = (() => {
     })
     d.hybrids = Number.isInteger(old.hybrids) && old.hybrids>=0 ? old.hybrids & 7 : 0
     Wildlife.init(d,old)
+    // The route is initialized after the pet roster on boot.
+    if(!d.stage&&Number.isSafeInteger(old.stage)&&old.stage>=1)d.stage=old.stage
     d.pet = owned(d,old.pet) ? old.pet : 0
     return d
   }
   function owned(d,id) {
     if (wild(id)) return Wildlife.owned(d,id-6)
     if (!valid(id)) return false
-    if (base(id)) return id!==2 || d.shots>=3
+    if (base(id)) return id===0 || !!(d.legacyPets & (1<<id)) || d.stage>unlockStages[id]
     return !!(d.hybrids & (1 << (id-3)))
   }
   function rank(d,id) {
@@ -1859,22 +2379,46 @@ const Growth = (() => {
     if (wild(id)) return rank(d,id)<2 ? 5 : 0
     return base(id) && stage(d,id)<3 ? targets[stage(d,id)] : 0
   }
+  function skillLevel(d,id){
+    const lv=d.skillLevels&&d.skillLevels[id]
+    return lv===2||lv===3 ? lv : 1
+  }
+  function skillCost(d,id){
+    return upgrades[skillLevel(d,id)-1]
+  }
+  function canUpgrade(d,id){
+    return owned(d,id)&&LootRules.has(d,skillCost(d,id))
+  }
+  function upgrade(d,id){
+    if(!canUpgrade(d,id)||!LootRules.spend(d,skillCost(d,id)))return false
+    d.skillLevels=Array.from({length:13},(_,i)=>skillLevel(d,i)+Number(i===id))
+    return true
+  }
+  function evolveCost(d,id){
+    if(wild(id))return Wildlife.evolveCost
+    if(base(id))return evolution[stage(d,id)-1]
+    if(valid(id)&&!owned(d,id))return fusionCost
+  }
+  function canFuse(d,id){
+    return valid(id)&&!base(id)&&!owned(d,id)&&pairs[id-3].every(i=>owned(d,i)&&stage(d,i)>=2)
+  }
   function ready(d,id) {
     if (wild(id)) return Wildlife.ready(d,id-6)
     if (!valid(id)) return false
+    if (!LootRules.has(d,evolveCost(d,id)))return false
     if (base(id)) return owned(d,id) && goal(d,id)>0 && xp(d,id)>=goal(d,id)
-    return !owned(d,id) && pairs[id-3].every(i=>owned(d,i))
+    return canFuse(d,id)
   }
   function evolve(d,id) {
     if (wild(id)) return Wildlife.evolve(d,id-6)
-    if (!base(id) || !ready(d,id)) return false
+    if (!base(id) || !ready(d,id) || !LootRules.spend(d,evolveCost(d,id))) return false
     d.petStages=d.petStages.map((level,i)=>i===id ? level+1 : level)
     return true
   }
   function fuse(d,a,b) {
     if (!base(a) || !base(b) || a===b) return false
     const id=3+pairs.findIndex(pair=>pair.includes(a) && pair.includes(b))
-    if (!ready(d,id)) return false
+    if (!ready(d,id)||!LootRules.spend(d,fusionCost)) return false
     d.hybrids |= 1 << (id-3)
     return true
   }
@@ -1892,13 +2436,13 @@ const Growth = (() => {
     d.petXP=d.petXP.map((n,i)=>i===id ? n+1 : n)
     return {id,xp:xp(d,id),goal:goal(d,id),ready:ready(d,id)}
   }
-  // Each component inherits its own parent's current skill level, including
-  // upgrades obtained after fusion. A launch takes a plain numeric snapshot.
+  // A hybrid inherits both evolution tiers. Its cast level is independent.
+  // A launch takes a plain numeric snapshot.
   function assist(d,id=d.pet) {
     if (wild(id) && owned(d,id)) return Wildlife.assist(d,id-6)
     const parents=base(id) ? [id] : pairs[id-3] || []
     const tier=i=>parents.includes(i) ? stage(d,i) : 0
-    return { energy:10+5*tier(0), center:[3,5,10,20][tier(1)], peg:1+tier(2) }
+    return { energy:10+5*tier(0)+3*(skillLevel(d,id)-1), center:[3,5,10,20][tier(1)], peg:1+tier(2) }
   }
   function skill(d,id=d.pet) {
     if (wild(id)) return Wildlife.effect(d,id-6).skill
@@ -1912,7 +2456,8 @@ const Growth = (() => {
   function extra(perk,ball,type,index,value) {
     return Wildlife.extra(perk,ball,type,value)
   }
-  return { init, names, name, pairs, owned, rank, xp, goal, ready, evolve, fuse, train, assist, skill, extra }
+  return { init, names, name, pairs, owned, rank, xp, goal, ready, evolve, fuse, train, assist, skill, extra,
+    unlockStages,skillLevel,skillCost,canUpgrade,upgrade,evolveCost,canFuse }
 })()
 
 if (typeof module!=='undefined') module.exports=Growth
@@ -2340,6 +2885,7 @@ if (typeof module!=='undefined') module.exports=Rewards
 // challenge. A released ball can be replayed from its saved power and seed.
 const Secret = (() => {
   const FX=typeof module==='undefined'?Combat:require('./combat.js')
+  const loot=typeof module==='undefined'?Loot:require('./loot.js')
   const Spin=typeof module==='undefined'?MarbleSpin:require('./spin.js')
   const modes = [
     { name:'蜂蜜宝库', plate:'oak', animal:0, balls:3, unit:'滴蜜', goals:[13,18,24],
@@ -2380,6 +2926,12 @@ const Secret = (() => {
       stars:Math.min(3,count(r.result.stars)),coins:count(r.result.coins),
       affection:count(r.result.affection),name:typeof r.result.name==='string'?r.result.name:''
     } : null
+    if(result&&r.result.loot){
+      const data=r.result.loot
+      result.loot={items:[0,1,2].map(i=>count(data.items&&data.items[i])),
+        points:count(r.points),first:!!data.first,goal:!!data.goal,
+        previous:count(data.previous),record:!!data.record,best:count(data.best)}
+    }
     if (!result && (old.run!==r.run || count(r.used)>=modes[r.id].balls)) return
     d.secret={run:r.run,id:r.id,seed:count(r.seed),used:Math.min(count(r.used),modes[r.id].balls),
       points:count(r.points),order,result,power:!result && Number.isFinite(r.power) ? clamp(r.power) : null}
@@ -2586,7 +3138,13 @@ const Secret = (() => {
     if (s.panel!=='secret' || !p) return false
     if (Math.abs(x-816)<75 && Math.abs(y-149)<78) { dismiss(game); return true }
     if (p.phase==='result') {
-      if (Math.abs(x-470)<305 && Math.abs(y-1168)<90) dismiss(game)
+      const r=s.progress.secret,won=r.result.stars>0
+      const replay=won&&Math.abs(x-245)<=108,advance=won&&Math.abs(x-695)<=108
+      if (Math.abs(y-1177)<=55&&(advance||replay||Math.abs(x-470)<=(won?97:276))){
+        const next=advance?Math.min(r.run+1,s.progress.stage):replay?r.run:0
+        dismiss(game)
+        if(next&&game.startStage)game.startStage(next)
+      }
       else p.clock=3
     } else if (p.phase==='ready' && x>86 && x<855 && y>1318 && y<1581) {
       p.phase='charge'
@@ -3011,16 +3569,23 @@ const Secret = (() => {
         const x=470+Math.cos(a)*l,y=701+Math.sin(a)*l+188*t*t
         jewel(x,y,15*(1-clamp(t/1.3)),4,.3,i%2?gold:m.shine)
       }
-      text(m.name+'　·　'+r.points+' '+m.unit,470,837,34,cream)
+      const lootInfo=a.loot
+      text(m.name+'　·　'+r.points+' '+m.unit,470,826,34,cream)
+      if(lootInfo)text(lootInfo.record&&lootInfo.previous?'刷新纪录  +'+(r.points-lootInfo.previous):'历史最佳  '+lootInfo.best+' '+m.unit,470,869,29,gold)
       box(470,983,635,176,38,m.dark,m.light,3)
       if(a.stars) {
-        text('金爪币 +'+a.coins,470,950,43,gold,580)
-        text(a.affection?a.name+'好感 +'+a.affection:'奖励已领取',470,1023,32,m.shine,580)
+        text('金爪币 +'+a.coins+(a.affection?'   '+a.name+'好感 +'+a.affection:''),470,948,34,gold,580)
+        text(lootInfo?loot.cost(lootInfo.items):'奖励已领取',470,1018,35,m.shine,580)
       } else {
         text('还差 '+(m.goals[0]-r.points)+' '+m.unit+' 通关',470,950,43,gold,580)
         text(m.short,470,1023,32,m.shine,580)
       }
-      button('返回小镇',470,1168,552,116)
+      if(a.stars){
+        button('再冲高分',245,1177,216,110,false)
+        button('回小镇',470,1177,194,110,false)
+        button('下一关',695,1177,216,110)
+        text('重玩或继续消耗 5 体力  ·  当前 '+d.stamina,470,1259,26,gold)
+      }else button('返回小镇',470,1168,552,116)
       c.restore()
     }
     c.save()
@@ -3045,7 +3610,13 @@ const Campaign=(()=>{
   const boards=(typeof module==='undefined'?Levels:require('./levels.js')).list
   const side=typeof module==='undefined'?Secret:require('./secret.js')
   const rewards=typeof module==='undefined'?Rewards:require('./rewards.js')
+  const loot=typeof module==='undefined'?Loot:require('./loot.js')
   const budgets=[8,10,11,10,11,9,10]
+  // Tide gates and the orbital drum have higher expected multipliers. The
+  // introductory acorn table keeps its original tutorial health only once.
+  const introHP=[600,1350,1190,1480,1400,1300,1620]
+  const circuitHP=[1250,1220,1210,1330,1450,1390,1520]
+  const ruleWeight=[1,1.26,.99,1.09,1.08,1.06,1.15]
   const cost=5, interval=300000
   const safe=(n,otherwise=0)=>Number.isSafeInteger(n)&&n>=0?n:otherwise
   function level(n){
@@ -3058,8 +3629,9 @@ const Campaign=(()=>{
       return {n,board,special,name:m.name,boss:m.hint,hp:0,balls:m.balls}
     }
     const cycle=Math.floor(ordinal/boards.length)
-    const {name,boss,hp}=boards[board]
-    return {n,board,special,name,boss,balls:budgets[board],hp:Math.round(hp*(1+.05*Math.min(7,cycle)))}
+    const {name,boss}=boards[board]
+    const hp=cycle===0?introHP[board]:10*Math.round(circuitHP[board]*ruleWeight[loot.stage(n).id]*(1+.08*Math.min(6,cycle))/10)
+    return {n,board,special,name,boss,balls:budgets[board],hp}
   }
   function cap(d){
     let count=Math.floor(safe(d.score)/1000)
@@ -4837,7 +5409,7 @@ const Tower=(()=>{
       a.before=r.hp
       r.hp=Math.max(0,r.hp-a.damage)
       r.hurt=.23
-      cue(!r.hp?'win':r.drum===1?'smash':'hit')
+      cue(!r.hp?'win':r.drum===1?'smash':'hit',{drum:r.drum})
     }
     if(age<.78)return
     r.last=a
@@ -4997,6 +5569,7 @@ const Tower=(()=>{
     const size=Math.min(87+jump,616/String(a.damage).length)
     c.save()
     c.globalAlpha=clamp(5*(1-t))
+    if(!r.hp)text('最后一击',466,y-114,52,'#fffba6','#922e04',11)
     text('−'+a.damage,463,y,size,light,ink,12)
     if(drum>=0)text(['连击 +25%','能量 ×2','闪电 +20'][drum],466,y+84,41,'#fffbe3',ink,8)
     c.restore()
@@ -5085,6 +5658,7 @@ if(typeof module!=='undefined')module.exports=Tower
 // A shot checkpoints its launch state. Rendering never modifies rewards.
 const Challenge=(()=>{
   const combat=typeof module==='undefined'?Combat:require('./combat.js')
+  const loot=typeof module==='undefined'?Loot:require('./loot.js')
   const Spin=typeof module==='undefined'?MarbleSpin:require('./spin.js')
   const P=typeof module==='undefined'?Physics:require('./physics.js')
   const route=typeof module==='undefined'?Campaign:require('./campaign.js')
@@ -5098,6 +5672,10 @@ const Challenge=(()=>{
     daily:['每日挑战','同日同盘，挑战金钉加成',4,'#a33b57','分']
   }
   const ids=Object.keys(games)
+  const targets={tower:12,survival:1700,paint:15,mine:1500,daily:860}
+  const goal=k=>targets[k]+' '+games[k][4]
+  const goalHint=k=>(k==='tower'?'抵达第 ':k==='paint'?'占领 ':'通关且达到 ')+goal(k)
+  const record=(d,k,n)=>k!=='daily'?d.records[k]:d.daily.stamp===n?d.daily.best:0
   const valid=n=>Number.isSafeInteger(n)&&n>=0?n:0
   const day=ms=>Math.floor((ms+28800000)/86400000)
   const date=n=>new Date(n*86400000).toISOString().slice(5,10).replace('-','月')+'日'
@@ -5110,7 +5688,10 @@ const Challenge=(()=>{
     d.records={}
     for(const k of ids){
       const parked=old.bench&&old.bench[k]
-      if(active(parked)&&parked.mode===k)d.bench[k]=parked
+      if(active(parked)&&parked.mode===k){
+        if(parked.phase==='charge')parked.phase='ready'
+        d.bench[k]=parked
+      }
       d.records[k]=valid(old.records&&old.records[k])
     }
     d.attempts=valid(old.attempts)
@@ -5215,11 +5796,12 @@ const Challenge=(()=>{
   function start(game,mode){
     if(!ids.includes(mode))return
     const {s}=game,h=s.hall,d=s.progress
+    h.day=day(game.now())
     let r=get(d,mode)
     if(!r||r.phase==='done'){
       if(!game.pay())return
       d.attempts++
-      const stamp=day(game.now())
+      const stamp=h.day
       r={mode,seed:salted(mode==='daily'?stamp:game.now()+d.attempts),day:stamp,score:0,won:false,
         phase:'ready',time:0,ball:null}
       driver(mode).init(r)
@@ -5235,9 +5817,9 @@ const Challenge=(()=>{
   function finish(game,r){
     if(r.paid)return
     r.paid=true
-    const d=game.s.progress,kind=r.mode,prior=d.records[kind]
-    r.best=r.score>prior
-    d.records[kind]=Math.max(prior,r.score)
+    const d=game.s.progress,kind=r.mode
+    r.best=r.score>record(d,kind,r.day)
+    d.records[kind]=Math.max(d.records[kind],r.score)
     const cleared=r.won||kind==='tower'&&r.score>1
     const gain=r.reward={coins:cleared?12:3,points:cleared?150:30,snacks:cleared?1:0}
     if(kind==='tower'){
@@ -5247,8 +5829,10 @@ const Challenge=(()=>{
     if(kind==='mine')gain.coins+=Math.min(40,Math.floor(r.score/50))
     if(kind==='daily'){
       const daily=d.daily
-      if(daily.stamp!==r.day){daily.best=0;daily.stamp=r.day}
-      daily.best=Math.max(daily.best,r.score)
+      // A resumed board belongs to its launch date, even after midnight.
+      // Never move the best-score or first-clear clock back to an older day.
+      if(r.day>daily.stamp){daily.best=0;daily.stamp=r.day}
+      if(r.day===daily.stamp)daily.best=Math.max(daily.best,r.score)
       if(r.won&&daily.claimed<r.day){
         daily.streak=daily.claimed===r.day-1?daily.streak+1:1
         daily.claimed=r.day
@@ -5256,6 +5840,13 @@ const Challenge=(()=>{
       }
     }
     d.house.coins+=gain.coins
+    const drops=cleared?[1,1,1]:[0,0,0]
+    if(cleared)drops[{mine:0,survival:0,paint:1,tower:2,daily:1}[kind]]+=2
+    if(kind==='tower')drops[1]+=Math.min(10,Math.max(0,r.score-1))
+    if(gain.first)drops[2]+=2
+    gain.high=cleared&&r.score>=targets[kind]
+    if(gain.high)drops[2]++
+    gain.materials=loot.grant(d,drops)
     d.house.snacks+=gain.snacks
     d.score+=gain.points
     Cards.scan(game.s)
@@ -5317,7 +5908,8 @@ const Challenge=(()=>{
   }
   function update(game,dt){
     const {s}=game,h=s.hall,r=h.current
-    if(!r){h.day=day(game.now());return}
+    if(!r||r.mode==='daily')h.day=day(game.now())
+    if(!r)return
     combat.tick(r,dt)
     r.time=s.progress.still?0:r.time+dt
     if(r.phase==='charge'){
@@ -5405,11 +5997,13 @@ const Challenge=(()=>{
       c.fillStyle=fade(0,1672,'#201138a0','#271234ef','#3a1528dd');c.fillRect(0,0,941,1672)
       top();stamina()
       text('无限挑战',470,155,70,cream,'#401239',11)
-      text('每局 5 体力  ·  续玩免费',470,243,35,gold)
+      text('每局 5 体力  ·  续玩免费  ·  高分通关有加奖',470,243,33,gold)
+      const daily=get(d,'daily')
+      const previous=daily&&daily.phase!=='done'&&daily.day<h.day
       ids.forEach((id,i)=>{
         const [name,hint,image,color,unit]=games[id],y=row(i),saved=get(d,id)
         const resume=saved&&saved.phase!=='done'
-        const record=id==='daily'?(d.daily.stamp===h.day?d.daily.best:0):d.records[id]
+        const best=record(d,id,h.day)
         box(470,y+7,814,201,36,'#270d25','#240f25',6)
         box(470,y,814,201,36,fade(y-100,y+101,color,'#38152f'),'#ffc765',5)
         box(470,y,798,185,30,null,'#ffefd250',2)
@@ -5417,19 +6011,22 @@ const Challenge=(()=>{
         c.save();c.textAlign='left'
         const left=(msg,px,py,n,col)=>{c.font='bold '+n+'px "Microsoft YaHei",sans-serif';c.fillStyle=col;c.fillText(msg,px,py)}
         left(name,262,y-49,48,cream)
-        left(hint,262,y+10,32,cream)
+        left(id==='daily'&&previous?'先完成旧局，再开今日挑战':hint,262,y+10,32,cream)
         const line=resume?(id==='daily'?date(saved.day)+' · ':'')+(saved.phase==='choose'?'继续 · 选择强化':saved.phase==='roll'?'继续 · 弹射中':'继续 · 剩 '+saved.left+' 颗珠'):(id==='daily'?date(h.day)+' · ':'')+
-          (record?'最佳 '+record+' '+unit:['每层 3 珠','守卫 10 波','限 6 珠','限 8 珠','5 珠 · 首胜加奖'][i])
+          (best?'最佳 '+best+' '+unit:['每层 3 珠','守卫 10 波','限 6 珠','限 8 珠','5 珠 · 首胜加奖'][i])
         left(line,262,y+62,30,gold);c.restore()
+        text(goal(id)+' · 灵晶 +1',636,y-48,28,gold)
         dot(798,y,41,resume?'#16a880':'#923512',gold,4)
         text('›',800,y-4,62,cream,null)
       })
-      const footer=d.daily.claimed===h.day?'今日已达标 · 连续 '+d.daily.streak+' 天':'今日首胜额外得 300 分、20 金爪币、2 点心'
+      const footer=previous?'续玩 '+date(daily.day)+' 的棋盘 · 按原日期结算':
+        d.daily.claimed===h.day?'今日已达标 · 连续 '+d.daily.streak+' 天':'今日首胜额外得 300 分、20 金爪币、2 点心、2 灵晶'
       box(470,1514,810,83,42,'#2a102add','#f2b25e',3)
-      text(footer,470,1516,33,cream)
+      text(footer,470,1516,31,cream)
     }else{
       const api=driver(r.mode),info=api.hud(r)
       const name=games[r.mode][0]
+      const previous=r.mode==='daily'&&r.day<h.day
       if(r.plate)c.drawImage(art[r.plate],0,0,941,1672)
       else view.drawArena(s,r)
       // Tower draws callouts above sparks. Paint and daily redraw the faces
@@ -5446,12 +6043,12 @@ const Challenge=(()=>{
       c.fillRect(0,0,941,185)
       ui.line(0,185,941,185,gold,4)
       top()
-      text(name,425,61,50)
+      text(previous?'每日挑战 · 旧局':name,425,61,50)
       text(info.title+'  ·  '+info.value,452,135,36,gold)
       box(786,91,206,82,39,'#2e122b',gold,3)
       text('余珠 ×'+r.left,786,91,35)
       box(470,1500,937,346,43,fade(1327,1672,'#6a2731','#23112a'),gold,4)
-      const rec=r.mode==='daily'&&d.daily.stamp!==r.day?0:r.mode==='daily'?d.daily.best:d.records[r.mode]
+      const rec=record(d,r.mode,r.day)
       text('最佳',181,1409,31,gold)
       text(rec+' '+games[r.mode][4],181,1477,39)
       if(r.phase==='charge'){
@@ -5463,21 +6060,30 @@ const Challenge=(()=>{
         const energy=r.mode==='tower'&&r.ball?r.ball.energy:r.mode==='daily'?r.points:null
         button(604,1452,512,124,r.phase==='roll'?String(energy==null?'弹射中':energy):'按住蓄力',r.phase==='roll')
       }
-      text(info.hint,470,1584,Math.min(34,Math.floor(826/info.hint.length)),gold)
+      text(info.hint,470,1565,Math.min(34,Math.floor(826/info.hint.length)),cream)
+      text(goalHint(r.mode)+'  ·  额外灵晶 +1',470,1622,30,gold)
       if(r.phase==='choose')api.draw(c,art,s,r,ui)
       if(r.phase==='done'){
         const grant=r.reward
         c.fillStyle='#150819b3';c.fillRect(0,0,941,1672)
-        box(470,818,805,815,62,fade(411,1220,'#9b4027','#521a2c','#27122d'),gold,7)
-        box(470,818,780,788,51,null,'#ffd27588',3)
-        text(r.mode==='tower'?'本次登高':r.won?'挑战成功':'挑战结束',470,520,66)
-        text(api.summary(r),470,637,42,gold)
-        text(grant.first?'今日首胜 · 额外奖励已计入':r.best?'刷新个人纪录':'历史最佳  '+d.records[r.mode]+' '+games[r.mode][4],470,736,37)
-        box(470,870,687,124,32,'#331326cc','#f6a34d',3)
-        text('积分 +'+grant.points+'   金爪币 +'+grant.coins+(grant.snacks?'   点心 +'+grant.snacks:''),470,871,35,cream)
+        box(470,775,805,901,62,fade(325,1220,'#9b4027','#521a2c','#27122d'),gold,7)
+        box(470,775,780,875,51,null,'#ffd27588',3)
+        text(r.mode==='tower'?'本次登高':r.won?'挑战成功':'挑战结束',470,433,66)
+        text(api.summary(r),470,539,42,gold)
+        const score=r.mode==='survival'||r.mode==='mine'?'本局 '+r.score+' 分 · ':''
+        const best=r.best?(r.mode==='daily'?'刷新当日纪录':'刷新个人纪录'):'最佳 '+rec+' '+games[r.mode][4]
+        text(grant.first?(previous?date(r.day):'今日')+'首胜 · 额外奖励已计入':score+best,470,628,37)
+        if(grant.high!=null){
+          const bonus=grant.high?goal(r.mode)+' 达标 · 灵晶 +1 已计入':goalHint(r.mode)+' · 可多得 1 灵晶'
+          text(bonus,470,717,34,grant.high?'#96ffea':gold)
+        }
+        box(470,870,687,145,32,'#331326cc','#f6a34d',3)
+        const items=loot.cost(grant.materials)
+        text('积分 +'+grant.points+'   金爪币 +'+grant.coins+(grant.snacks?'   点心 +'+grant.snacks:''),470,items?840:871,35,cream)
+        if(items)text(items,470,899,35,gold)
         text('体力 '+d.stamina+' / '+route.cap(d),470,982,31,gold)
         button(292,1094,307,105,'返回大厅',true)
-        button(646,1094,307,105,'再战 · 5 体力')
+        button(646,1094,307,105,previous?'今日局 · 5 体力':'再战 · 5 体力')
       }
     }
     if(s.notice){
@@ -5501,9 +6107,10 @@ const Journey = (() => {
   const Critters=typeof module==='undefined'?Wild:require('./wild.js')
   const Arcade=typeof module==='undefined'?Secret:require('./secret.js')
   const Route=typeof module==='undefined'?Campaign:require('./campaign.js')
+  const LootRules=typeof module==='undefined'?Loot:require('./loot.js')
   const items=[
-    ['橘猫软窝',0],['浮莲水池',26],['星夜帐篷',44],
-    ['橡果盆栽',32],['珍珠躺椅',56],['观星望远镜',80]
+    ['橘猫软窝',0,[0,0,0]],['浮莲水池',26,[3,1,0]],['星夜帐篷',44,[4,2,1]],
+    ['橡果盆栽',32,[4,0,0]],['珍珠躺椅',56,[5,3,1]],['观星望远镜',80,[7,4,2]]
   ]
   const safe=(n,f=0)=>Number.isSafeInteger(n)&&n>=0?n:f
   const valid=id=>Number.isInteger(id)&&id>=0&&id<13
@@ -5538,7 +6145,10 @@ const Journey = (() => {
   function hit(s) {
     const d=s.progress,a=s.attack,h=d.house
     a.homecoming=!h.unlocked && a.win
-    if(a.homecoming) h.unlocked=true
+    if(a.homecoming) {
+      h.unlocked=true
+      Critters.feed(d,0,2)
+    }
     const coins=1+(a.homecoming?24:0)+(a.win?10:0)
     h.coins+=coins
     a.coins=coins
@@ -5569,7 +6179,7 @@ const Journey = (() => {
     const h=d.house
     if(!Number.isInteger(id)||!items[id]||!Number.isInteger(slot)||slot<0||slot>=6) return false
     if(!(h.furniture&(1<<id))) {
-      if(h.coins<items[id][1])return false
+      if(h.coins<items[id][1]||!LootRules.spend(d,items[id][2]))return false
       h.coins-=items[id][1]
       h.furniture|=1<<id
     }
@@ -5620,6 +6230,7 @@ const Session = (() => {
   const cards = typeof module === 'undefined' ? Rewards : require('./rewards.js')
   const route=typeof module==='undefined'?Campaign:require('./campaign.js')
   const side=typeof module==='undefined'?Secret:require('./secret.js')
+  const loot=typeof module==='undefined'?Loot:require('./loot.js')
   const HP = 600, CARD = 1000, LIMIT = 8
   const multipliers = [1, 2, 3, 2, 1]
   const boosts = [3, 3, 5, 10, 20]
@@ -5705,6 +6316,7 @@ const Session = (() => {
       haptics: old.haptics == null ? !reducedMotion : !!old.haptics,
       pending: old.pending && Number.isFinite(old.pending.power) ? {...old.pending} : null
     }
+    loot.init(progress,old)
     pets.init(progress,old)
     cards.init(progress,old)
     if (journey && journey.init) journey.init(progress,old)
@@ -5719,6 +6331,10 @@ const Session = (() => {
       power: 0, bonus: false, balls: [], events: [], attack: null, panel: '',
       seconds: 0, award: false, displayHP: progress.hp, lastHit: -10, lastBase: -10
     }
+    function prepareQuest(){
+      s.quest=progress.house&&s.stage%5?loot.plan(s.stage,progress.lootRun,s.gear):null
+    }
+    prepareQuest()
     if (mute) mute(progress.muted)
     const sound = (name, detail) => { if (play && !progress.muted) play(name, detail) }
     let lastPulse = -Infinity
@@ -5752,6 +6368,7 @@ const Session = (() => {
       s.displayHP = progress.hp
       s.lastHit = s.lastBase = -10
       s.events = []
+      prepareQuest()
     }
     function switchBoard(index) {
       if(journey)return false
@@ -5783,6 +6400,7 @@ const Session = (() => {
     function resetBoard(n) {
       const dest=route.level(n)
       s.stage=n
+      progress.lootRun=null
       progress.board=dest.board
       progress.hp=dest.hp
       progress.health[dest.board]=dest.hp
@@ -5822,6 +6440,8 @@ const Session = (() => {
     function finishSpecial(won,stars){
       const d=progress
       if(!d.run||side.modeAt(d.run)<0)return
+      const r=d.secret
+      if(r&&r.result)r.result.loot=loot.settle(d,d.run,won,stars,r.points,stars>=2)
       route.record(d,d.run,won?stars:0)
       cards.scan(s)
     }
@@ -5846,6 +6466,7 @@ const Session = (() => {
         progress.shots++
         progress.pending = { power, bonus, seed: Math.floor(random() * 2147483647) }
         progress.pending.leader = progress.pet
+        if(s.quest)progress.pending.level=(progress.skillLevels||[])[progress.pet]||1
         if (bonus) progress.pending.assist = pets.assist(progress)
         store()
       }
@@ -5856,6 +6477,7 @@ const Session = (() => {
       s.pegs = 0
       s.arrival = 0
       s.training = null
+      prepareQuest()
       // Lock the leader with the volley. Equipping a new pet in the gallery
       // mid-flight must not change the result, even on an interrupted replay.
       s.leader = pets.owned(progress,progress.pending.leader) ? progress.pending.leader : progress.pet
@@ -5869,9 +6491,16 @@ const Session = (() => {
       launchPeak = s.center > 3 ? s.center : 0
       s.balls = [power].map((strength, i) => ({
         body: P.create(strength, progress.pending.seed + i, s.board), energy: s.perk.energy, drum: -1,
-        wind: false, spring: false, devices: 0, chain: 0, mult: 0,
+        wind: false, spring: false, devices: 0, chain: 0, mult: 0, charges:0,
         delay: i * 0.15, tail: [], ticks: 0, landed: false, spin: Spin.create(), litAt: -1
       }))
+      if(s.quest){
+        const level=progress.pending.level||1
+        s.quest.level=level
+        s.quest.power=loot.skillPower(level)
+        loot.start(s.quest,s.balls[0].body,power)
+        if(s.quest.precision)sound('star')
+      }
       accumulator = 0
       change('roll')
       sound('launch')
@@ -5919,6 +6548,30 @@ const Session = (() => {
       }
       if (type === 'drum') light(ball, index + 2)
       if (pets.extra) value += pets.extra(s.perk,ball,type,index,value)
+      const q=s.quest
+      if(q){
+        if(type==='peg'&&(ball.traits&4))value+=2
+        const gain=loot.touch(q,ball,type,index)
+        if(gain){
+          value+=gain
+          emit('mission',x,y,gain,.62,index)
+          if(q.id===6){
+            s.center=Math.max(10,s.center)
+            launchPeak=Math.max(launchPeak,s.center)
+            s.centerTime=6
+            emit('center',P.holes[2],1158,s.center,.8,2,0)
+          }
+          sound(q.id===2?'spring':'center',{index:q.track.count})
+        }
+        if(value>0&&++ball.charges===3){
+          ball.energy+=q.power
+          ball.traits=loot.trait(s.leader)
+          if(ball.traits&2)ball.body.magnet=(ball.body.magnet||0)+45
+          const strong=ball.drum===1||(ball.drum<0&&type==='drum'&&index===1)
+          emit('assist',x,y,s.leader,1.05,q.level,strong?2*q.power:q.power)
+          sound('assist',{index:s.leader})
+        }
+      }
       ball.energy += value
       if (type === 'boss') s.lastBase = s.time
       if (type === 'drum' && ball.drum < 0) {
@@ -5960,19 +6613,29 @@ const Session = (() => {
           if (body.done) {
             b.landed = true
             b.mult = body.hole === 2 ? s.center : multipliers[body.hole]
+            if(s.quest&&loot.tideAt(s.quest,body.hole)){
+              s.quest.track.count++
+              b.mult+=2
+              sound('center')
+            }
             emit('pocket', P.holes[body.hole], 1158, b.mult, 0.65, body.hole)
             sound('pocket', { index: body.hole })
           }
         }
         if (s.balls.every(b => b.landed)) {
           const result = resolve(s.balls, s.bubbles)
+          if(!result.blocked&&(s.balls[0].traits&1)){
+            result.chase=12
+            result.damage+=result.chase
+            result.parts.push(result.chase)
+          }
           const mult = Math.max(...s.balls.map(b => b.mult))
           const win = result.damage >= progress.hp
           s.attack = {
             ...result, drum: s.balls[0].drum, mult,
             gain: 0,
             big: s.bonus || mult >= 3 || win, win,
-            duration: s.bonus || mult >= 3 ? 0.91 : 0.64
+            duration: [.68,1.02,.97,.79][s.balls[0].drum+1]
           }
           change('return')
           sound(['comet','split','strike','bolt'][s.attack.drum+1])
@@ -5999,9 +6662,10 @@ const Session = (() => {
       if(a.win||a.lost){
         const total=capacity(progress),left=progress.stock
         a.stars=a.win?(2*left>=total?3:4*left>=total?2:1):0
+        if(s.quest)a.loot=loot.bank(progress,s.quest,a)
         if(journey)route.record(progress,s.stage,a.stars)
         else progress.run=0
-      }
+      }else if(s.quest)loot.bank(progress,s.quest,a)
       progress.health[s.board]=remaining
       progress.seaHP=progress.health[1]
       progress.forestHP=progress.health[0]
@@ -6031,7 +6695,7 @@ const Session = (() => {
       emit('burst', 464, 476, a.big, 0.78)
       change('hit')
       const strong = s.balls.some(b => b.drum === 1)
-      sound(a.win ? 'win' : strong ? 'smash' : 'hit')
+      sound(a.win ? 'win' : strong ? 'smash' : 'hit',{drum:a.drum})
       // A volley is one event even if several balls triggered strong hits.
       if (a.win) pulse('heavy')
       else if (a.big) pulse('medium')
@@ -6050,6 +6714,7 @@ const Session = (() => {
       s.attack = null
       s.bonus = false
       s.chain = 0
+      prepareQuest()
       if (!hold) resume()
     }
     function update(dt) {
@@ -6080,16 +6745,23 @@ const Session = (() => {
         case 'roll': roll(dt); break
         case 'return': if (s.elapsed >= s.attack.duration) impact(); break
         case 'hit':
-          if (s.elapsed >= .78) {
+          if (s.elapsed >= .88) {
             if(s.attack.lost){change('defeat');sound('nap')}
             else if (!s.attack.win) next()
             else { change('victory'); sound(s.attack.tour?'tour':'fanfare') }
           }
           break
         case 'victory':
-          if (s.elapsed >= (progress.still ? 1.6 : s.attack.tour ? 3.3 : 2.5)) next()
+          if (s.elapsed >= (s.attack.loot ? (s.attack.homecoming?5:9) : progress.still ? 1.6 : s.attack.tour ? 3.3 : 2.5)) next()
           break
       }
+    }
+    function continueStage(n){
+      if(s.phase!=='victory'||!s.attack.loot||s.attack.homecoming)return
+      if(s.elapsed<.45)return
+      if(n!==s.stage&&n!==s.stage+1)return
+      next()
+      startStage(n)
     }
     function press() {
       refill()
@@ -6119,9 +6791,9 @@ const Session = (() => {
       sound('switch')
     }
     const game={s,press,release,cancel,update,toggle,refill,switchBoard,save:store,resume,cue:sound,
-      startStage,finishSpecial,leaveSpecial,leaveDefeat,warn,pay}
+      startStage,finishSpecial,leaveSpecial,leaveDefeat,warn,pay,continueStage}
     if(journey)game.prize=(id,stars)=>journey.prize(progress,id,stars)
-    if(journey&&!progress.run&&!progress.house.unlocked&&!progress.pending) {
+    if(progress.house&&!progress.run&&!progress.house.unlocked&&!progress.pending) {
       // An unopened first table is immediately playable and pays on release.
       if(old.stage!=null||!old.hp)resetBoard(1)
       else progress.stock=LIMIT
@@ -6131,7 +6803,7 @@ const Session = (() => {
     // An interrupted shot has already paid its cost. Replay it with the same seed.
     if (progress.pending) launch(progress.pending.power, !!progress.pending.bonus, true)
     else if(journey&&progress.secret&&(progress.secret.result||progress.secret.power!=null))side.resume(game)
-    else if(journey&&progress.run===1&&!progress.house.unlocked)resume()
+    else if(progress.house&&progress.run===1&&!progress.house.unlocked)resume()
     else next()
     return game
   }
@@ -6201,7 +6873,8 @@ const Pets = (() => {
     }
     a.blinkIn -= dt
     if (a.blinkIn < -.12) a.blinkIn = 2.4 + random(pets) * 3.7
-    const t = pets.cheerAge - (a.side < 0 ? .064 : 0)
+    const skill=s.events.find(e=>e.type==='assist'&&(e.param===1)===(a.side<0))
+    const t = skill?skill.age:pets.cheerAge - (a.side < 0 ? .064 : 0)
     const cheer = t < .78 && s.phase !== 'charge'
     const alert = pets.alert > 0 && !cheer
     p.face = cheer ? 'cheer' : alert ? 'alert' : a.asleep ? 'sleep' :
@@ -6401,6 +7074,7 @@ const Collection = (() => {
   const Wildlife = typeof module==='undefined' ? Wild : require('./wild.js')
   const Body = typeof module==='undefined' ? CompanionBody : require('./companion-body.js')
   const Cards = typeof module==='undefined' ? Rewards : require('./rewards.js')
+  const LootRules = typeof module==='undefined' ? Loot : require('./loot.js')
   const keys = ['skin','pet','card']
   const tabs = ['弹珠','宠物','积分卡']
   const talents = GrowthRules.names.map((_,i)=>GrowthRules.skill({},i))
@@ -6435,10 +7109,12 @@ const Collection = (() => {
     [179+195*(i===2 ? 3 : i===3 ? 2 : i),365,195,106] : [222+i*248,365,242,106]
   const form=i=>[284+186*i,762,147,145]
   const left=[300,1408,318,114], right=[640,1408,318,114]
+  const petSkill=[594,628,411,83]
   function dismiss(game) {
     const s=game.s
     if (s.panel==='wild') return Wildlife.dismiss(game)
     if (s.panel==='award') { Cards.tap(game,470,1408); return }
+    if(s.skillStudy){s.skillStudy=null;s.albumPose=null;return}
     s.albumPose=null
     if (s.petReveal) {
       s.petReveal=null
@@ -6458,7 +7134,8 @@ const Collection = (() => {
     const owned=GrowthRules.owned(d,id)
     const selectedPet=names.pet.findIndex((_,i)=>inside(tile('pet',i)))
     const i=[0,1,2].findIndex(n=>inside(form(n)))
-    if (inside([237,555,272,260])) Wildlife.nextPose(s)
+    if (inside(petSkill)) Wildlife.openStudy(game,id)
+    else if (inside([237,555,272,260])) Wildlife.nextPose(s)
     else if (selectedPet>=0) {
       s.collection={key:'pet',id:selectedPet}
       s.albumPose=null
@@ -6485,6 +7162,7 @@ const Collection = (() => {
     if (s.panel==='wild') return Wildlife.tap(game,x,y)
     if (s.panel==='award') { Cards.tap(game,x,y); return true }
     if (s.panel!=='gallery') return false
+    if(s.skillStudy)return Wildlife.studyTap(game,x,y)
     if (s.petReveal) {
       if (revealProgress(s)<1) s.petReveal.skip=true
       else if (inside([470,735,606,606])) Wildlife.nextPose(s)
@@ -6731,21 +7409,12 @@ const Collection = (() => {
       }
       star(139,470,18,cream)
       star(337,611,16,cream)
-      text(names.pet[id],591,476,49,ink,410)
+      text(names.pet[id],591,452,45,ink,410)
       const type=preview?'预览  ':pair?'合成伙伴  ':''
-      text(type+stages[level-1]+'   ·   领队助攻',591,536,31,'#934417')
-      if (pair) {
-        text(skills[0],591,588,35,ink,425)
-        text(skills[1],591,632,35,ink,425)
-      } else {
-        text(skills[0],591,602,40,ink,410)
-        const goal=GrowthRules.goal(d,id)
-        if (goal && owned && !preview) {
-          const fill=332*Math.min(1,GrowthRules.xp(d,id)/goal)
-          box(591,656,340,19,9,'#99451d','#fff2bc',3)
-          if (fill>0) box(425+fill/2,656,fill,12,6,ready?'#90efa8':'#ffcf44')
-        }
-      }
+      text(type+stages[level-1]+'   ·   三鼓助攻',591,501,30,'#934417')
+      text(skills.join(' · ').replace('开场中央洞至少 ','中央洞 ').replace('碰钉能量 ','碰钉 '),591,551,33,ink,476)
+      if(owned)Wildlife.skillButton(c,d,id,petSkill)
+      else text('解锁后学习「'+LootRules.castNames[id]+'」',591,620,32,'#116253',440)
 
       // The same strip previews stages, or shows the two parents of a hybrid.
       for (let i=0;i<3;i++) {
@@ -6763,25 +7432,29 @@ const Collection = (() => {
         picture('pet',pet,x,y,115,false,pair ? GrowthRules.rank(d,pet) : i+1)
       }
       names.pet.forEach((_,i)=>thumbnail(d,'pet',i,id===i))
-      let instruction
+      let instruction,detail=LootRules.bag(d)
+      const price=GrowthRules.evolveCost(d,id)
+      const need=price&&!LootRules.has(d,price)
       if (pair) {
         instruction=owned && rank===3 ? '两位伙伴已达三阶，双技能均已满阶' :
           owned ? '每次培养经验较少的一方，技能随双方进化' :
-          ready ? '合成后保留'+names.pet[pair[0]]+'和'+names.pet[pair[1]]+'，继承两种技能' :
-          '再手动发射 '+(3-d.shots)+' 颗弹珠解锁青蛙，即可合成'
-        button(owned ? current?'当前领队':'设为领队' : ready?'合成伙伴':'尚未解锁',
+          pair.map(i=>names.pet[i]+(GrowthRules.owned(d,i)?stages[GrowthRules.rank(d,i)-1]:'未解锁')).join(' · ')+'  ·  双方二阶可合成'
+        if(!owned)detail='合成保留双方  ·  '+LootRules.cost(price)
+        button(owned ? current?'当前领队':'设为领队' : ready?'合成伙伴':GrowthRules.canFuse(d,id)?'材料不足':'尚未解锁',
           owned ? !current : ready)
       } else if (!owned) {
-        instruction='再手动发射 '+(3-d.shots)+' 颗弹珠解锁'+names.pet[id]
+        instruction='通关第 '+GrowthRules.unlockStages[id]+' 关，'+names.pet[id]+'加入树屋'
         button('尚未解锁',false)
       } else {
         const goal=GrowthRules.goal(d,id)
-        instruction=goal ? '带队出击  '+GrowthRules.xp(d,id)+' / '+goal+' 次    ·    '+(ready?'可以进化了':'点下排伙伴查看合成') :
+        instruction=goal ? '带队出击 '+GrowthRules.xp(d,id)+' / '+goal+' 次  ·  '+LootRules.cost(price) :
           '已达三阶，合成伙伴同步继承满阶技能'
         button(current?'当前领队':'设为领队',!current,left)
-        button(ready ? '进化到'+stages[rank] : goal ? (goal-GrowthRules.xp(d,id))+' 次后可进化' : '已满阶',ready,right)
+        button(ready ? '进化到'+stages[rank] : !goal?'已满阶':GrowthRules.xp(d,id)<goal?
+          '历练不足':need?'材料不足':'尚未解锁',ready,right)
       }
-      text(instruction,470,1300,32,'#762e0b',735)
+      text(instruction,470,1278,32,'#762e0b',735)
+      text(detail,470,1321,30,'#125b4f',735)
     }
     function petReveal(s) {
       const {id,from}=s.petReveal, d=s.progress
@@ -6846,7 +7519,8 @@ const Collection = (() => {
       c.lineCap='round'
       c.fillStyle='rgba(35,5,3,.76)'
       c.fillRect(0,0,941,1672)
-      if (s.panel==='award') drawCards(s)
+      if (s.skillStudy) Wildlife.study(c,art,s)
+      else if (s.panel==='award') drawCards(s)
       else if (s.petReveal) petReveal(s)
       else gallery(s)
       c.restore()
@@ -7002,6 +7676,7 @@ const Voyage = (() => {
   const worlds=(typeof module==='undefined'?Levels:require('./levels.js')).list
   const Route=typeof module==='undefined'?Campaign:require('./campaign.js')
   const Side=typeof module==='undefined'?Secret:require('./secret.js')
+  const loot=typeof module==='undefined'?Loot:require('./loot.js')
   const plates=['oak','reef','sands','heaven','frost','magma','astral']
   const inks=['#411001','#032540','#48210d','#095e61','#0f2459','#3d090a','#1b1042']
   const colors=['#ff9b2c','#01d7e7','#ffb341','#53d7a6','#76bef8','#ff561a','#bb7cff']
@@ -7211,10 +7886,13 @@ const Voyage = (() => {
           gleam(253,y-39,13,gold)
           gleam(344,y+38,13,gold)
         }else sprite(0,296,y-3,122,0,world)
-        label(level.name,493,y-25,40,butter,null)
+        const goal=loot.stage(n),score=d.bestStages&&d.bestStages[n]
+        label(level.name,493,y-38,36,butter,null)
         const detail=run?'剩 '+(d.secret?Side.remaining(d):d.stock)+' 珠':special?'特殊关  ·  '+level.balls+' 珠':
           level.hp+' 血  ·  '+level.balls+' 珠'
-        label(detail,493,y+27,29,special?'#ffe495':gems[world],null)
+        label(detail,493,y+3,26,special?'#ffe495':gems[world],null)
+        const text=score?'最佳 '+score+(special?Side.modes[level.special].unit:' 分'):special?'特殊挑战':goal.name
+        label(text+' · '+loot.names[goal.rich],493,y+42,Math.min(26,272/(text.length+4)),gold,null)
         c.restore()
         if(done)stars(733,y-32,best(n),23)
         const cy=done?y+29:y
@@ -7227,7 +7905,7 @@ const Voyage = (() => {
         else if(current)action(733,cy,177,done?57:83,run?'继续':'挑战',true,37)
         else label('重玩  ›',733,cy,33,'#9efbf3',null)
       }
-      const tip=active?'第 '+active+' 关进行中，继续本局不扣体力':'每局 5 体力  ·  用一半以内的弹珠击败首领可得三星'
+      const tip=active?'第 '+active+' 关进行中，继续本局不扣体力':'每局 5 体力  ·  标注材料多掉 2 份  ·  刷新纪录送 1 灵晶'
       label(s.notice||tip,470,1305,s.notice?31:28,s.notice?'#ff91a8':gold,null)
       if(index>0)action(171,1404,165,72,'‹ 上一章',false,31)
       if(index<chapter(reached))action(769,1404,165,72,'下一章 ›',false,31)
@@ -7246,9 +7924,11 @@ const Voyage = (() => {
         c.globalAlpha=clamp(s.arrival*3)*ease(t*7)
         c.translate(0,-50*(1-ease(t*4)))
       }
-      rect(96,659,749,174,59,'rgba(36,12,19,.92)',gold,4)
-      label('第 '+s.stage+' 关   ·   '+w.name,470,717,s.stage>999?39:51,butter,null)
-      label(w.hint,470,783,32,gems[s.board],null)
+      rect(96,632,749,247,59,'rgba(36,12,19,.94)',gold,4)
+      label('第 '+s.stage+' 关   ·   '+w.name,470,692,s.stage>999?39:51,butter,null)
+      label(w.hint,470,759,32,gems[s.board],null)
+      const q=s.quest
+      if(q)label(q.name+'  ·  '+q.hint,470,820,Math.min(30,636/(q.hint.length+6)),gold,null)
       c.restore()
     }
     function defeat(s) {
@@ -7275,8 +7955,62 @@ const Voyage = (() => {
         470,985,32,s.notice?'#ffbac4':gold,null)
       action(470,1105,555,117,'再试一次  ·  '+Route.cost+' 体力',true,43)
       action(470,1260,555,105,d.house&&d.house.unlocked?'回到小镇':'回到机台',false,41)
-      label('重新挑战时，弹珠和首领生命会重置',470,1370,30,gold,null)
+      const report=s.attack&&s.attack.loot
+      label(report?'本局 '+report.points+' 分  ·  '+(report.best?'通关最佳 '+report.best+' 分':'击败首领后记录成绩'):'重新挑战时，弹珠和首领生命会重置',470,1370,30,gold,null)
       c.restore()
+    }
+    function spoils(a,d,stage,t){
+      const l=a.loot,still=d.still
+      rect(88,815,765,432,52,'#2f1021f7',gold,5)
+      const rank=['','一星','二星','三星'][a.stars]
+      const name='第 '+stage+' 关  ·  '+rank
+      label(name,265,876,37,butter,null)
+      const score=Math.round(l.points*(still?1:ease((t-.2)/.54)))
+      label(score+' 分',610,875,60,'#fff089','#843007',6)
+      const record=l.record&&l.previous?'新纪录  +'+(l.points-l.previous):l.first?'首次通关':'最佳 '+l.best+' 分'
+      label(record+'   ·   最后一击 '+a.damage+'   ·   金爪币 +'+a.coins,470,944,31,'#ffdb96',null)
+      const parts=['落洞 '+l.raw,'余珠 +'+(d.stock*120)]
+      if(l.aimed)parts.push('精准 +'+(60*l.aimed))
+      if(l.goal)parts.push('目标 +300')
+      label(parts.join('   '),470,993,29,l.goal?'#a7ffe3':'#ffdcba',null)
+      const tints=['#ffa757','#ffe34d','#ac9cff']
+      l.items.forEach((n,i)=>{
+        const x=242+i*228,u=still?1:clamp((t-.38-.13*i)/.33)
+        if(!u)return
+        align(c,x,1079,()=>{
+          const v=ease(u)+.17*Math.sin(u*Math.PI)
+          c.scale(v,v)
+          rect(-105,-43,210,86,28,'#652b34',tints[i],3)
+          if(i===0){
+            for(const y of [-9,9]){
+              rect(-89,y-8,44,18,8,'#ec7c29','#ffcc78',3)
+              dot(-80,y,8,'#ffcf7d','#9c3e19',2)
+            }
+          }else if(i===1){
+            star(-67,0,23,'#ffe455','#fff3b7')
+            gleam(-48,-14,8)
+          }else{
+            line([[-68,-25],[-48,-2],[-68,25],[-88,-2]],'#8269fc',0,true)
+            line([[-68,-25],[-48,-2],[-68,3],[-88,-2]],'#d7bcff',0,true)
+            gleam(-79,-6,9)
+          }
+          label(loot.names[i]+' +'+n,24,1,32,butter,null)
+        })
+      })
+      const companion=stage===2?'白兔':stage===4?'青蛙':''
+      const tip=a.homecoming?'星灯小镇已开放！去图鉴提升领队技能':
+        companion&&l.first?companion+' 已解锁 · 可在图鉴中设为领队':
+        a.tour?'集齐七枚首领印记！':l.goal?'目标达成  ·  额外灵晶已入袋':'完成关卡目标可多得 1 灵晶'
+      label(tip,470,1182,33,'#ffecc2',null)
+      if(a.homecoming){
+        action(470,1350,526,109,'前往星灯小镇',true,45)
+      }else{
+        const next=Route.level(Math.min(stage+1,d.stage))
+        action(265,1350,315,110,'再冲高分',false,39)
+        action(643,1350,396,110,'第 '+next.n+' 关 · '+next.name,true,next.n>99?31:36)
+        label('每局消耗 5 体力  ·  当前 '+d.stamina,470,1455,31,butter,null)
+        label('轻触其他位置返回小镇',470,1530,31,gold,null)
+      }
     }
     function victory(s) {
       const {attack:a,progress:d}=s
@@ -7330,6 +8064,11 @@ const Voyage = (() => {
         label(a.tour?'七境环游完成':'击败'+center.boss,0,0,80,butter,'#9b230d',10)
       })
       c.globalAlpha=still?1:ease((t-.28)*3)
+      if(a.loot){
+        spoils(a,d,s.stage,t)
+        c.restore()
+        return
+      }
       rect(114,827,713,330,55,'rgba(49,11,24,.94)',gold,4)
       const level=Route.level(s.stage),next=Route.level(d.stage)
       const rank=['','一星','二星','三星'][a.stars]||'一星'
@@ -7364,6 +8103,7 @@ const Village = (() => {
   const Arcade = typeof module==='undefined'?Secret:require('./secret.js')
   const Route = typeof module==='undefined'?Campaign:require('./campaign.js')
   const Cards = typeof module==='undefined'?Rewards:require('./rewards.js')
+  const LootRules=typeof module==='undefined'?Loot:require('./loot.js')
   const Body = typeof module==='undefined'?CompanionBody:require('./companion-body.js')
   const Motion = typeof module==='undefined'?CompanionMotion:require('./companion-motion.js')
   const width=941,height=1672
@@ -7384,6 +8124,18 @@ const Village = (() => {
   const clamp=x=>Math.min(1,Math.max(0,x))
   const shopX=i=>113+i%3*238+119
   const shopY=i=>i<3?1301:1493
+  const bagAt=panel=>panel==='town'?[470,161]:panel==='home'?[411,348]:[470,295]
+  function materialHint(game,x,y){
+    const {s}=game,d=s.progress,[cx,cy]=bagAt(s.panel)
+    if(!inside(x,y,cx,cy,549,62))return false
+    const i=Math.max(0,Math.min(2,Math.round((x-cx)/183)))
+    let where=''
+    for(let n=1;n<=9;n++)if(LootRules.stage(n).rich===i){where='第 '+n+' 关多掉 2 份';break}
+    const hint=LootRules.names[i]+['做家具','升技能','助进化'][i]+' · '+where
+    if(s.panel==='town')game.warn(hint)
+    else {message(s,hint);game.cue('switch')}
+    return true
+  }
   function message(s,str) {
     s.chat={text:str,until:s.townTime+2.5}
   }
@@ -7472,6 +8224,7 @@ const Village = (() => {
     if(s.panel==='town') {
       s.townWelcome=false
       if(!h.seen){h.seen=true;game.save()}
+      if(materialHint(game,x,y))return
       if(y<135 && x>802 && s.audio) {game.toggle('muted');return}
       if(y<135 && x<250){home(game);return}
       if(y<135 && x>625){
@@ -7501,6 +8254,7 @@ const Village = (() => {
     }
     if(!hasHouse(s))return
     if(x<=255&&y<161){click();dismiss(game);return}
+    if(materialHint(game,x,y))return
     if(s.panel==='decor'){
       const id=s.furnishing
       if(id==null) {
@@ -7523,7 +8277,10 @@ const Village = (() => {
       }
       const slot=anchors.findIndex(p=>inside(x,y,p[0],p[1],202,185))
       if(slot<0)return
-      if(!Life.place(d,id,slot)) {message(s,'金爪币不够，闯关可赚取');click();return}
+      if(!Life.place(d,id,slot)) {
+        message(s,h.coins<Life.items[id][1]?'金爪币不够，闯关可赚取':'材料不足，回地图查看关卡掉落')
+        click();return
+      }
       s.furnishing=null
       s.panel='home'
       s.puff={x:anchors[slot][0],y:anchors[slot][1],at:s.townTime}
@@ -7768,6 +8525,37 @@ const Village = (() => {
       deco(id,x-59,75,81)
       text(value,x+21,76,String(value).length>4?27:38,cream,null)
     }
+    function inventory(){
+      const [cx,cy]=bagAt(s.panel)
+      const tints=['#ffb05a','#ffe870','#cab9ff']
+      LootRules.names.forEach((name,i)=>{
+        const x=cx+(i-1)*183
+        rect(x,cy+3,176,60,29,ink)
+        rect(x,cy,176,60,29,'#351124ed',tints[i],3)
+        c.save();c.translate(x-54,cy)
+        if(i===0){
+          for(const j of [-8,8]){
+            rect(0,j,37,14,6,'#e87626','#ffcc78',2)
+            dot(-10,j,6,'#ffda92','#983d18',2)
+          }
+        }else if(i===1){
+          c.beginPath()
+          for(let k=0;k<10;k++){
+            const a=Math.PI*(k/5-.5),r=k%2===0?20:10
+            c.lineTo(Math.cos(a)*r,Math.sin(a)*r)
+          }
+          c.closePath();paint('#ffd439','#fff9bc',2)
+          diamond(17,-12,7,cream)
+        }else{
+          diamond(0,0,22,'#8f75fc')
+          diamond(-2,-6,15,'#d9ceff')
+          diamond(-7,-10,8,cream)
+        }
+        c.restore()
+        const n=d.materials&&d.materials[i]||0
+        text(name+' '+(n>=10000?Math.floor(n/10000)+'万':n),x+24,cy,n>999?24:n>99?26:29,cream,null)
+      })
+    }
     c.drawImage(outside?art.town:art.home,0,0,width,height)
     c.fillStyle=gradient(0,170,'#13041d99','#25041e00');c.fillRect(0,0,941,170)
     c.fillStyle=gradient(1280,1672,'#260d1400','#280a18ba');c.fillRect(0,1280,941,392)
@@ -7779,7 +8567,7 @@ const Village = (() => {
     const arr=walkers(s)
     if(outside) {
       const ids=available(d)
-      const warn=ids>=0||[0,1,2].some(i=>Friends.ready(d,i))
+      const warn=ids>=0||Friends.canUpgrade(d,d.pet)||[0,1,2,3,4,5].some(i=>Friends.ready(d,i))
       const batch=Cards.pending(d)
       // The star cat's medal hangs directly over the old brass roof sign.
       c.save()
@@ -7800,6 +8588,7 @@ const Village = (() => {
       text('星灯小镇',470,62,56,gradient(33,86,'#fffcef','#ffda80'),'#401945',9)
       for(const k of [-1,1])diamond(470+140*k,63,17,'#ffdb70')
       counter(7,135,h.coins)
+      inventory()
       rect(727,76,174,68,33,'#280f24dd',gold,3)
       heart(673,78,36,true)
       const energy=d.stamina+'/'+Route.cap(d)
@@ -7811,7 +8600,7 @@ const Village = (() => {
       }
       const welcome=s.townWelcome
       const route=Route.level(d.run||d.stage)
-      const small=s.notice|| (batch.count?'收下 '+batch.count+' 张新卡  ›':welcome?'欢迎回家！点击建筑，进去逛逛':
+      const small=s.notice|| (batch.count?'收下 '+batch.count+' 张新卡  ›':welcome?'去宠物树屋，用星砂和灵晶升级技能':
         d.run?'本关剩 '+(d.secret?Arcade.remaining(d):d.stock)+' 颗珠  ·  续玩不扣体力':
         route.special>=0?'特殊关 · '+route.balls+' 颗弹珠 · 体力 −5':
         ids>=0?Wilds.name(d,ids)+(Wilds.owned(d,ids)?'可以进化了':'想和你回家'):
@@ -7836,6 +8625,7 @@ const Village = (() => {
         const intro=arr.length+' 位伙伴  ·  '+h.hearts.filter(n=>n===3).length+' 位挚友'
         rect(470,267,351,58,27,'#36131bd4',gold,2)
         text(intro,470,267,31,cream,null)
+        inventory()
       }
       if(!arranging&&Cards.owned(d,d.card)){
         const card=d.card, deck=card>=5?art.badges:art.cards
@@ -7857,17 +8647,20 @@ const Village = (() => {
       if(arranging) {
         const id=s.furnishing
         text('树屋布置',470,207,61,cream,ink,10)
-        rect(470,290,531,62,29,'#341322e5',gold,3)
-        text('每次发球和击败首领都能赚金爪币',470,290,31,cream,null)
+        inventory()
         if(id==null) {
           panel(1393,492)
-          text('选择一件家具',470,1196,39)
-          Life.items.forEach(([title,price],i)=>{
+          text('选家具查看配方，首次摆放才扣材料',470,1192,32)
+          Life.items.forEach(([title,price,materials],i)=>{
             const x=shopX(i),y=shopY(i)+15,owned=h.furniture&(1<<i)
             rect(x,y,214,171,28,gradient(y-80,y+82,'#fff6cc','#ffc168'),'#ffa637',3)
             deco(i,x-44,y-22,108)
             if(owned) text(h.slots.includes(i)?'已摆':'收纳',x+54,y-18,30,'#275343',null)
-            else{deco(7,x+47,y-42,54);text(price,x+48,y+4,29,chestnut,null)}
+            else{
+              const enough=h.coins>=price&&LootRules.has(d,materials)
+              deco(7,x+47,y-42,54);text(price,x+48,y+4,29,chestnut,null)
+              if(enough)badge(x+94,y-69,'!')
+            }
             text(title,x,y+54,31,chestnut,null)
           })
         } else {
@@ -7879,20 +8672,27 @@ const Village = (() => {
           })
           panel(1412,389)
           deco(id,209,1341,165)
-          text(Life.items[id][0],537,1303,45)
-          const enough=own||h.coins>=Life.items[id][1]
-          text(own?'点亮圈移动，原家具会换位':enough?'点亮圈摆放，花费 '+Life.items[id][1]+' 金爪币':'还差 '+(Life.items[id][1]-h.coins)+' 金爪币',540,1384,33,gold,null)
+          const [title,price,recipe]=Life.items[id]
+          text(title,537,1279,44)
+          if(own)text('点亮圈移动，原家具会换位',540,1377,33,gold,null)
+          else{
+            text('金爪币×'+price+' '+LootRules.cost(recipe),541,1347,29,gold,null)
+            text(h.coins<price?'还差 '+(price-h.coins)+' 金爪币':!LootRules.has(d,recipe)?
+              '材料不足，通关可收集':'点亮圈制作并摆放',541,1402,32,cream,null)
+          }
           action(294,1501,302,103,h.slots.includes(id)?'收回家具':'返回列表',true)
           action(647,1501,302,103,'换一件')
         }
       } else if(s.selectedPet==null) {
         const id=available(d)
         const line=id>=0?Wilds.name(d,id)+(Wilds.owned(d,id)?'可以进化啦':'等你去收养'):
+          Friends.canUpgrade(d,d.pet)?'点伙伴养成，升级「'+LootRules.castNames[d.pet]+'」':
           Math.floor(t/5)%2?'点地毯或家具，叫伙伴过来玩':'点一点伙伴，喂它一块小蛋糕'
         rect(470,1327,604,78,35,'#39121ad9','#ffde94',3)
         text(line,470,1326,36)
         action(194,1511,262,113,'布置树屋',true)
         action(470,1511,242,113,'伙伴养成')
+        if(Friends.canUpgrade(d,d.pet)||[0,1,2,3,4,5].some(i=>Friends.ready(d,i)))badge(580,1459,'!')
         action(748,1511,263,113,'野生手册',true)
         if(id>=0)badge(859,1459,'!')
       } else {
@@ -7938,6 +8738,7 @@ if(typeof module!=='undefined')module.exports=Village
 
 const TableView = (() => {
   const combat=typeof module==='undefined'?Combat:require('./combat.js')
+  const loot=typeof module==='undefined'?Loot:require('./loot.js')
   const engine = typeof module === 'undefined' ? Physics : require('./physics.js')
   const Tour = typeof module === 'undefined' ? Voyage : require('./voyage.js')
   const Training = typeof module === 'undefined' ? Growth : require('./growth.js')
@@ -8169,7 +8970,6 @@ const TableView = (() => {
         !still && win ? -.34*Math.sin(impact*7) : !still && hurt ? Math.sin(impact * 29) * 0.11 : 0)
       if (sea) fx.bubble(s,0,461,y+14,151)
       c.restore()
-      if (win) label('最后一击',466,557,52,'#fffba6','#922e04',11)
     }
     // Each bumper has a distinct silhouette as well as a hue.
     function emblem(i, x, y, r, lit) {
@@ -8436,7 +9236,22 @@ const TableView = (() => {
         const pulse = still ? 0 : bounce(e.age)
         c.save()
         c.globalAlpha = Math.min(1,(1-t)*2)
-        if (e.type === 'burst') {
+        if(e.type==='assist'){
+          const id=e.param,level=e.index,body=s.balls[0]&&s.balls[0].body
+          const right=id===1
+          const tx=body?body.x:x,ty=body?body.y:y
+          const col=id===1?'#9a287d':id===2?'#146e4d':id===0?'#b4350b':'#532091'
+          combat.assist(c,id,level,right?853:86,right?492:540,tx,ty,e.age,still)
+          // The marble stays above the moving crest, and the callout occupies
+          // the opposite half from a lower drum lock.
+          const cx=right?694:245,cy=right?391:426
+          const pulse=still?0:bounce(e.age)
+          rect(cx-149,cy-74,298,121,32,col,'#ffeb99',4)
+          label(loot.castNames[id],cx,cy-36,49+10*pulse,'#fffade',col,7)
+          label('Lv.'+level+'   能量 +'+e.gain,cx,cy+19,32,'#fff58a',col,4)
+        }else if(e.type==='mission'){
+          if(!still)combat.burst(c,x,y,e.age,board===4?0:1,.75)
+        }else if (e.type === 'burst') {
           combat.impact(c,s.attack.blocked?-1:s.attack.drum,463,456,e.age,still)
         } else if (e.type==='pop' || e.type==='bubble' || e.type==='center') {
           fx.announce(e,t,still)
@@ -8461,7 +9276,7 @@ const TableView = (() => {
           label('×'+e.param,x+(x>470?67:-67),y-74-69*rise,Math.round(65+18*pulse),'#fff796','#923404',10)
         } else {
           combat.spark(c,e,still,P)
-          if (s.balls.length===1 && !skills.length) {
+          if (s.balls.length===1 && !skills.length&&!s.events.some(v=>v.type==='assist'&&v.age<.5)) {
             if (e===baseHit) label('+'+e.gain,461,500-28*rise,Math.round(42+8*pulse),cream,'#9c370a',6)
             else if (e.type==='peg') label('+'+e.gain,x+(x>470?-52:52),y-38-56*rise,Math.round(38+7*pulse),cream,'#9c370a',6)
           }
@@ -8474,18 +9289,22 @@ const TableView = (() => {
         c.restore()
       })
       if (s.phase === 'hit') {
-        const a = s.attack, t=clamp(s.elapsed/.78)
+        const a = s.attack, t=clamp(s.elapsed/.88)
         c.save()
         c.globalAlpha = clamp((1-t)*3)
-        const size = Math.min(455/String(a.damage).length,(a.big ? 98 : 82)+(still ? 0 : 15*bounce(s.elapsed)))
+        const size = Math.min(490/String(a.damage).length,(a.big ? 116 : 96)+(still ? 0 : 38*bounce(s.elapsed)))
         fx.arcs(s)
-        label(a.blocked?'抵挡':'−'+a.damage,611,381-(still ? 0 : 113*t),a.blocked?65:Math.round(size),
-          a.blocked?'#d5ffff':'#fff698',a.blocked?'#005779':'#802406',13)
+        const ink=['#0448a4','#a72504','#5c168b'][a.drum]||'#0c4c79'
+        const y=(a.win?694:587)-(still?0:62*t)
+        if(a.win)label('最后一击',470,y-114,50,'#fffba6','#922e04',11)
+        label(a.blocked?'抵挡':'−'+a.damage,470,y,a.blocked?77:Math.round(size),
+          a.blocked?'#d5ffff':colors[a.drum]||'#fffbc0',a.blocked?'#005779':ink,14)
         const echo=a.echo && a.echo.length
         const extra = a.blocked ? '积分 +'+a.score :
           a.shieldHits ? '击破 '+a.shieldHits+' 层' : echo ? '连锁 +'+echo*10 :
           a.drum===0 ? '连击 +25%' : a.drum===1 ? '能量 ×2' : a.drum===2 && sea ? '穿透' : ''
-        if (extra) label(extra,612,448-(still?0:86*t),38,cream,'#66320a',8)
+        const notes=[extra,a.chase?'追击 +12':''].filter(Boolean).join('  ·  ')
+        if(notes)label(notes,470,y+90,40,cream,ink,8)
         c.restore()
       }
     }
@@ -8606,10 +9425,10 @@ const TableView = (() => {
         toy(board>=2&&i===2?3:i,x,i===1?814:824,104)
         label(name+(i===2?(board<2?' +3':board===5?' +10':' +5'):' +5'),x,899,33,ink,null)
       })
-      row(961,'一球连碰 2 / 3 / 4 种不同机关，中央洞升级。',30)
-      row(1017,'×5   →   ×10   →   ×20',44)
-      row(1074,'中央倍率维持 6 秒。集齐三色鼓灯，下一球领队助攻。',27)
-      row(1126,'每 5 分钟恢复 1 体力。每张积分卡使上限 +1。',30)
+      row(961,'连碰 2 / 3 / 4 种机关，中央洞 ×5 / ×10 / ×20，持续 6 秒',26)
+      row(1017,'每球第三次得能量时，'+Training.name(d,d.pet)+'发动'+loot.castNames[d.pet],30)
+      row(1074,'能量 +'+loot.skillGain(d,d.pet)+'  ·  '+loot.traitText(d.pet)+'  ·  三色齐亮后下球助攻',27)
+      row(1126,s.quest?s.quest.name+'  ·  '+s.quest.hint:'每 5 分钟恢复 1 体力。每张积分卡使上限 +1。',28)
       const option = (x, width, name, on) => {
         rect(x-width/2,1166,width,90,43,on ? '#ffcd65' : '#fff3cd','#bb6d32',3)
         label(name+(on ? '  开' : '  关'),x,1211,35,'#692c0c',null)
@@ -8620,14 +9439,110 @@ const TableView = (() => {
       label('回到机台',470,1354,44)
       c.restore()
     }
+    function questBoard(s){
+      const q=s.quest
+      if(!q||s.phase==='victory'||s.phase==='defeat')return
+      const t=s.progress.still?0:s.time
+      const pulse=1+Math.sin(t*5)*.08
+      if(q.id===0||q.id===2||q.id===4)P.pegs.forEach(([x,y,r],i)=>{
+        const active=loot.active(q,i)
+        if(!active&&q.id!==4)return
+        const fruit=q.id===0,pad=q.id===2
+        const tint=fruit?'#ffae06':pad?'#3bd4aa':i%2?'#fe81d1':'#5beaff'
+        const dark=fruit?'#9c3d02':pad?'#035351':i%2?'#75275c':'#114498'
+        if(active)dot(x,y,29*pulse,null,tint,4)
+        dot(x,y,r+3,dark,active?'#fffede':tint,3)
+        if(fruit){
+          dot(x,y+1,16,gradient(x,y-13,y+20,'#fff997','#ffac0d','#dd6005'))
+          line([[x-4,y-15],[x+4,y-26],[x+17,y-24],[x+7,y-15]],'#72da49',0,true)
+          gleam(x-5,y-3,10,'#fff9af')
+        }else if(pad){
+          for(const dy of [-5,6])line([[x-11,y+dy+5],[x,y+dy-6],[x+11,y+dy+5]],'#abffee',5)
+        }else{
+          line([[x,y-16],[x+12,y],[x,y+16],[x-12,y]],tint,0,true)
+          if(active)gleam(x,y-2,10,'white')
+        }
+      })
+      if(q.id===1)P.holes.forEach((x,i)=>{
+        if(!loot.tideAt(q,i))return
+        dot(x,1159,59*pulse,null,'#75fdff',7)
+        rect(x-65,1217,130,66,25,gradient(x,1217,1283,'#07e7ef','#00699a'),'#d9ffff',4)
+        label(i===0||i===4?'×3':'×4',x,1250,45,cream,'#005278',6)
+      })
+      if(q.id===3)P.stars.forEach(([x,y],i)=>{
+        if(s.balls.some(b=>b.body.stars&(1<<i)))return
+        dot(x,y,49*pulse,null,'#adfff9c9',4)
+        for(let j=0;j<3;j++)gleam(x+48*Math.cos(t*3+j*tau/3),y+48*Math.sin(t*3+j*tau/3),10,'white')
+      })
+      if(q.id===5){
+        const [x,y]=P.drums[1]
+        for(let i=0;i<4;i++){
+          const a=(i-1.5)*.5
+          const on=i<q.contacts%4
+          dot(x+82*Math.sin(a),y+82*Math.cos(a),13,on?'#fffb8b':'#852303',on?'#ff7b0d':'#ffb339',4)
+        }
+      }
+      if(q.id===6&&!q.lit){
+        const [x,y,r]=P.drums[q.drum]
+        dot(x,y,r+17*pulse,null,'#ffff93',5)
+        for(let j=0;j<4;j++)gleam(x+Math.cos(t*2+j*tau/4)*(r+17),y+Math.sin(t*2+j*tau/4)*(r+17),16,'#fffac0')
+      }
+    }
+    function questHud(s,ready,charge,assist){
+      const q=s.quest,d=s.progress,still=d.still
+      const r=q.track,complete=r.count>=q.goal
+      const level=ready||charge?d.pet:s.leader
+      const ball=s.balls[0]
+      const now=still?0:s.time
+      const x=level===1?875:73,y=level===1?676:701
+      const meter=ball?Math.min(3,ball.charges||0):0
+      for(let k=0;k<3;k++){
+        const px=x+(k-1)*32
+        dot(px,y,12,k<meter?'#ffef87':'#4a2232','#ffb450',3)
+        if(k<meter)gleam(px,y,9,'#ffffe6')
+      }
+      if(!assist||charge&&s.stage>1){
+        if(charge&&s.stage>1){
+          const hit=Math.abs(Math.round(s.power*100)-q.aim)<=8
+          rect(144,1284,653,50,22,'#2b132bee','#ffde8a',3)
+          label(hit?'精准 +60':'金区 +60',251,1309,29,hit?'#9affd2':cream,null)
+          line([[367,1309],[751,1309]],'#a65829',14)
+          const mid=367+384*q.aim/100
+          rect(mid-31,1293,62,32,11,'#ffbb24','#fff39a',3)
+          dot(367+384*s.power,1309,16,hit?'#64ffb4':'#bafaff','#205462',3)
+        }else{
+          const best=d.bestStages[s.stage]||0
+          const aim=q.precision?'精准 +60':''
+          const tutorial=!d.house.unlocked&&['撞亮金果钉 +8 能量 · 撞击三次橘猫出手','撞亮星鼓，入洞后回击首领','集齐三色，下一球领队额外助攻'][d.shots]
+          const banked=r.points+(complete?300:0)
+          const chase=best&&banked>=best?'已达历史最佳 · 通关后计入余珠分':
+            best?'再得 '+(best-banked+1)+' 分破纪录 · 每留 1 球 +120 分':''
+          const tip=ready?(tutorial||q.hint):
+            aim&&ball&&ball.body.age<1.5?aim:
+            best&&s.phase==='roll'?chase:
+            complete?'目标达成 · 通关加 300 分和 1 灵晶':
+            best?'本关最佳 '+best+' 分':'每留 1 球 +120 分 · 完成目标 +300 分'
+          rect(144,1285,653,47,22,complete?'#115246ef':'#381629ed',complete?'#98ffd3':'#ffcf77',2)
+          label(tip,470,1309,Math.min(28,593/tip.length),cream,null)
+        }
+      }
+      if(!d.house.unlocked&&!d.shots&&(ready||charge))return
+      rect(264,145,618,57,27,'#31122ceb','#ffce82',3)
+      label('第 '+s.stage+' 关',345,174,s.stage>999?22:30,cream,null)
+      const title=q.brief+' '+Math.min(r.count,q.goal)+'/'+q.goal
+      label(title,538,174,30,complete?'#92ffcf':'#ffdc7b',null)
+      const projection=s.phase==='hit'&&s.attack.loot?s.attack.loot.points:
+        r.points+(s.phase==='return'?s.attack.score+(q.precision?60:0):0)
+      label(projection+' 分',779,174,32,'#fffada',null)
+      if(complete)gleam(672,173,10+Math.cos(now*4)*3)
+    }
     function guide(s) {
       const d=s.progress
       if(!d.house||s.panel||s.phase==='victory'||s.phase==='defeat')return
       const ready=s.phase==='ready',charge=s.phase==='charge'
       const assist=(ready||charge)?d.lights===7:(s.bonus&&s.phase==='roll')
-      if(!d.house.unlocked&&(ready||charge)) {
-        const intro=['按住下方蓄力键，松手发射','撞亮星鼓，入洞后回击首领','集齐三色，下一球领队助攻','限 '+Rules.capacity(d)+' 球，击败'+Tour.worlds[board].boss]
-        const tip=charge?'看'+(P.mirror?'左':'右')+'侧力度条，松手发射':intro[Math.min(3,d.shots)]
+      if(!d.house.unlocked&&!d.shots&&(ready||charge)) {
+        const tip=charge?'看'+(P.mirror?'左':'右')+'侧力度条，松手发射':'按住下方蓄力键，松手发射'
         rect(262,145,578,59,28,'#4b1512ef','#ffcf77',3)
         label('第 1 关  ·  '+tip,551,176,31,cream,null)
         if(ready&&d.shots===0) {
@@ -8638,13 +9553,14 @@ const TableView = (() => {
           rect(429-14*p,1328-14*p,404+28*p,173+28*p,92,null,'#fff699',9)
           c.restore()
         }
-      }else{
+      }else if(!s.quest){
         const title='第 '+s.stage+' 关  ·  '+Tour.worlds[board].name
         const wide=s.stage>999
         rect(wide?264:294,143,wide?411:351,55,26,'#321328df','#ffdc90',2)
         label(title,470,172,wide?27:30,cream,null)
       }
-      if(assist) {
+      if(s.quest)questHud(s,ready,charge,assist)
+      if(assist&&!(s.quest&&charge&&s.stage>1)) {
         const id=ready||charge?d.pet:s.leader
         const skill=Training.skill(d,id)
         const info=Training.name(d,id)+'助攻  ·  '+skill
@@ -8703,7 +9619,7 @@ const TableView = (() => {
       if(City.scene(s))return City.draw(c,art,s)
       prepare(s)
       const hit = s.phase==='hit', a=s.attack
-      const big = a && a.big && !s.progress.still
+      const big = a && (a.big||a.drum>=0) && !s.progress.still
       const kick = big && hit ? Math.max(0,1-s.elapsed/.34) : 0
       const push = big && s.phase==='return' ? Math.pow(clamp(s.elapsed/a.duration),2) : kick
       c.save()
@@ -8725,7 +9641,8 @@ const TableView = (() => {
       }
       fx.ambient(s)
       hardware(s)
-      drawPets(pets,s.bonus ? s.leader : s.progress.pet,s.progress,s.time)
+      questBoard(s)
+      drawPets(pets,s.phase==='ready'||s.phase==='charge'?s.progress.pet:s.leader,s.progress,s.time)
       if (s.phase!=='victory') king(s)
       if (s.phase==='roll') rolling(s)
       else effects(s)
@@ -8910,7 +9827,13 @@ const App = (() => {
         return
       }
       if (x<0 || x>View.W || y<0 || y>View.H) return
-      if (s.phase==='victory') { game.press(); return }
+      if (s.phase==='victory') {
+        if(s.attack.loot&&!s.attack.homecoming&&Math.abs(y-1350)<=55&&
+          (Math.abs(x-265)<=157.5||Math.abs(x-643)<=198)){
+          game.continueStage(x<437?s.stage:Math.min(s.stage+1,s.progress.stage))
+        }else game.press()
+        return
+      }
       if(s.phase==='defeat'){
         if(x>=180&&x<=760&&y>=1040&&y<=1171)game.startStage(s.stage)
         if(x>=180&&x<=760&&y>=1195&&y<=1325)game.leaveDefeat()
@@ -9058,10 +9981,14 @@ document.body.style.setProperty("--board","url("+images['assets/oak.jpg']+")");
     const overlay = {award:'获得积分卡',help:'玩法帮助',gallery:'传说图鉴',map:'闯关地图',
       town:'星灯小镇',home:'宠物树屋',decor:'树屋布置',secret:'特殊关卡',challenge:'无限挑战',trial:'终极试炼',wild:'野生伙伴'}
     const mode=s.panel==='challenge'&&s.hall&&s.hall.current
+    const report=s.attack&&s.attack.loot
+    const inTown=scene==='town'||scene==='home'
     const text = [overlay[s.panel] || action[s.phase],place,'体力 '+d.stamina,
       mode?'剩余弹珠 '+mode.left+' 得分 '+mode.score:
-      s.panel==='trial'?'单球试炼':s.panel==='secret'?'剩余弹珠 '+Secret.remaining(d):
-      '第 '+(d.run||d.stage)+' 关，弹珠 '+d.stock+'，首领血量 '+(s.attack&&s.attack.win?0:d.hp),
+      s.panel==='trial'?'单球试炼':s.panel==='secret'?'第 '+d.secret.run+' 关，剩余弹珠 '+Secret.remaining(d):
+      inTown?'第 '+(d.run||d.stage)+' 关，'+Loot.bag(d):
+      '第 '+s.stage+' 关，弹珠 '+d.stock+'，首领血量 '+(s.attack&&s.attack.win?0:d.hp)+
+        (report?'，本关 '+report.points+' 分'+(report.items.some(Boolean)?'，获得 '+Loot.cost(report.items):''):''),
       '积分 '+d.score].join('，')
     if (text!==status.textContent) status.textContent=text
     const cursor = s.phase==='charge' ? 'grabbing' : 'pointer'
