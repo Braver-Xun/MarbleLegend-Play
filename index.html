@@ -4466,12 +4466,315 @@ if(typeof module!=='undefined')module.exports=Trial
 <script>
 'use strict'
 
+// Presentation for the timed mine only. Keep the last impact and the eased
+// position in the volley so pausing, resuming and drawing at 30/60 Hz agree.
+const MineFX=(()=>{
+  const tau=Math.PI*2,ink='#310f21',cream='#fff8d2',gold='#ffc460'
+  const clamp=(x,a,b)=>Math.max(a,Math.min(b,x))
+  const size=n=>44+34*(1-Math.exp(-n/27))
+  const visible=r=>!!(r.rush&&r.phase==='roll'&&r.ball&&!r.ball.settle&&r.rush.broken>0)
+  function impact(r,x,y){
+    const v=r.rush,t=v.elapsed
+    // Leave the impact itself free for the first rising pickup.
+    if(!v.float)v.float={x:clamp(x+(x<470?155:-155),310,630),y:clamp(y-104,423,1070),pop:t,scan:-1}
+    const f=v.float
+    // Many blocks can burst on one tick. Keep a single, stable centre of mass.
+    f.focusX=f.focusX==null?x:f.focusX*.78+x*.22
+    f.focusY=f.focusY==null?y+r.scroll:f.focusY*.78+(y+r.scroll)*.22
+    if(t-f.pop>.16)f.pop=t
+    if(v.broken%10===0)f.flash=t
+  }
+  function follow(r,dt){
+    const v=r.rush,f=v.float
+    if(!f)return
+    // Prefer open spaces just above the disappearing tiles. Re-evaluate at
+    // most five times a second, never jump across the screen on a row blast.
+    if(v.elapsed-f.scan>=.2){
+      f.scan=v.elapsed
+      let best=Infinity
+      const tx=clamp(f.focusX,312,628),ty=clamp(f.focusY-r.scroll-113,425,1090)
+      const half=v.broken<10?94:v.broken<40?120:146
+      for(const x of [312,470,628])for(const y of [425,547,648,749,850,951,1052,1153]){
+        let cost=Math.hypot(x-tx,y-ty)+.82*Math.hypot(x-f.x,y-f.y)
+        for(const row of r.rows){
+          if(Math.abs(472+(row.n-.5)*101-r.scroll-y)>91)continue
+          for(let i=0;i<6;i++)if(row.cells[i].hp&&Math.abs(182.5+i*115-x)<half+43)cost+=120
+        }
+        for(const d of r.drops){
+          if(Math.abs(d.x-x)<half+27&&Math.abs(d.y-y)<73)cost+=240
+          if(y===425&&Math.abs(d.to-x)<half+27)cost+=165
+        }
+        for(const b of r.extras)if(Math.abs(b.x-x)<half+16&&Math.abs(b.y-y)<64)cost+=38
+        if(Math.abs(r.ball.x-x)<half+20&&Math.abs(r.ball.y-y)<64)cost+=80
+        if(cost<best){best=cost;f.toX=x;f.toY=y}
+      }
+    }
+    const fwd=1-Math.exp(-dt*7.6)
+    f.x+=(f.toX-f.x)*fwd;f.y+=(f.toY-f.y)*fwd
+  }
+  function poly(c,points,color,edge,width=2){
+    c.beginPath();c.moveTo(points[0],points[1])
+    for(let j=2;j<points.length;j+=2)c.lineTo(points[j],points[j+1])
+    c.closePath();c.fillStyle=color;c.fill()
+    if(edge){c.strokeStyle=edge;c.lineWidth=width;c.stroke()}
+  }
+  function star(c,x,y,a,col){
+    poly(c,[x,y-a,x+a*.22,y-a*.21,x+a*.84,y,x+a*.22,y+a*.2,x,y+a,x-a*.22,y+a*.2,x-a*.84,y,x-a*.22,y-a*.21],col)
+  }
+  function glow(c,ui,x,y,a,col){
+    const g=c.createRadialGradient(x,y,0,x,y,a)
+    g.addColorStop(0,col);g.addColorStop(1,col.slice(0,7)+'00')
+    ui.dot(x,y,a,g)
+  }
+
+  // Rounded, hand-lettered numerals. All outlines share a path so adjoining
+  // strokes read as one candy-coloured letter at phone sizes.
+  const digits=[
+    [[1,5],[1,1,3.5,1],[6,1,6,5],[6,9,3.5,9],[1,9,1,5]],
+    [[1.7,2.7],[3.9,1],[3.9,9]],
+    [[1.1,2.4],[2,1,3.6,1],[6.2,1,5.9,3.4],[5.8,4.5,3.7,6],[1,8.7],[6.2,8.7]],
+    [[1.2,1.7],[3.4,.4,5.1,1.5],[7.3,3.1,3.5,4.7],[6.5,4.9,6,7.1],[5.3,10.3,1,8.4]],
+    [[4.9,9],[4.9,1],[.8,6.4],[6.4,6.4]],
+    [[5.8,1.3],[1.6,1.3],[1.2,4.8],[6.4,3.4,6,6.6],[5.3,10.2,1.1,8.4]],
+    [[5.2,1.2],[1,1.6,1,6.3],[1,9,3.8,9],[6.1,9,6.1,6.7],[6.1,3.4,1.4,5.1]],
+    [[1,1.3],[6.2,1.3],[3.1,5.5,2.9,9]],
+    [[3.6,4.9],[.8,4.3,1.3,2.4],[1.8,1,3.6,1],[5.9,1,5.9,2.8],[5.9,4.4,3.6,4.9],[6.1,5.4,6.1,7],[6,9,3.6,9],[1,9,1,7],[1,5.3,3.6,4.9]],
+    [[1.9,8.8],[6,8.5,6,3.6],[6,1,3.4,1],[.9,1,.9,3.2],[.9,6.5,5.7,4.8]]
+  ]
+  function numerals(c,label,h,col){
+    const k=h/10
+    c.save()
+    c.scale(k,k)
+    c.beginPath()
+    const px=(offset,x,y)=>offset+x+(5-y)*.11
+    for(let i=0;i<label.length;i++){
+      const a=i*8
+      for(const [j,p] of digits[label[i]].entries()){
+        const x=px(a,p[0],p[1]),y=p[1]-5
+        if(!j)c.moveTo(x,y)
+        else if(p.length===2)c.lineTo(x,y)
+        else c.quadraticCurveTo(x,y,px(a,p[2],p[3]),p[3]-5)
+      }
+    }
+    const stroke=(w,color)=>{c.lineWidth=w;c.strokeStyle=color;c.stroke()}
+    const g=c.createLinearGradient(0,-4.8,0,5)
+    g.addColorStop(0,'#fffce0');g.addColorStop(.26,col[0]);g.addColorStop(.58,col[1]);g.addColorStop(1,col[2])
+    stroke(4.35,ink);stroke(3.68,col[3]);stroke(3.02,'#fff5d5');stroke(2.53,g)
+    c.restore()
+  }
+  const tiers=[
+    ['#fffee7','#ffe978','#ffa828','#bb430c'],
+    ['#dcffff','#67fff1','#1cc6ff','#17389d'],
+    ['#fff7ac','#ffd326','#ff821d','#bd2911'],
+    ['#fff0fa','#ffacfa','#fe5bc3','#79117c'],
+    ['#ffffbc','#ffe500','#ff730a','#c90c40']
+  ]
+  function floating(c,ui,r,still){
+    if(!visible(r))return
+    const {text,line}=ui,v=r.rush,n=v.broken,f=v.float
+    const t=v.elapsed,h=size(n),label=String(n)
+    const col=tiers[n>=80?4:n>=40?3:n>=20?2:n>=10?1:0]
+    const age=f?t-f.pop:1,elapsed=f&&f.flash!=null?t-f.flash:1
+    const pop=still?0:Math.sin(clamp(age/.2,0,1)*Math.PI)
+    const spark=still?0:Math.max(0,1-elapsed/.46)
+    const x=still||!f?470:f.x+Math.sin(t*4.5)*9
+    const y=still||!f?425:f.y+Math.sin(t*5.3)*9-12*pop-10*spark
+    const glyph=36+(h-44)*.32,word=glyph*2,number=h*(.8*label.length-.08),cross=h*.46
+    const width=word+number+cross+14
+    const zoom=1+pop*.12+spark*.08
+    c.save();c.translate(x,y);c.rotate(still?0:-.096+Math.sin(t*5)*.016)
+    c.scale(zoom*Math.min(1,286/width),zoom);c.lineJoin=c.lineCap='round'
+    const a=-width/2,base=width/2-number
+    if(n>=10){
+      c.save();c.scale(1,.44)
+      glow(c,ui,0,6,width*.69,col[2]+(spark?'ab':'71'))
+      c.restore()
+    }
+    for(const side of [-1,1]){
+      const tip=side*(width/2+8)
+      if(n>=10)for(let i=0;i<2;i++){
+        const dx=side*(9+6*i+spark*14)
+        const u=tip+side*4,v=(i?1:-1)*10
+        line(u,v,u+dx,v+(i?1:-1)*8,col[1],4)
+      }
+      star(c,tip-side*16,side===1?-h*.57:h*.53,8+spark*9,cream)
+    }
+    if(spark)for(let i=0;i<9;i++){
+      const u=i*tau/9,d=1-.46*spark
+      star(c,Math.cos(u)*width*.67*d,Math.sin(u)*h*1.14*d,3+spark*11,i%2?col[0]:col[1])
+    }
+    const center=a+word/2,baseline=4
+    text('击碎',center,baseline+4,glyph,col[3],ink,12)
+    text('击碎',center,baseline,glyph,ui.fade(-glyph*.43,glyph*.54,'#ffffff',cream,col[0]),col[3],6)
+    const cx=a+word+7+cross/2,d=cross*.29
+    for(const [w,color] of [[d*.76+8,ink],[d*.76+4,col[3]],[d*.76,cream]]){
+      line(cx-d,4-d,cx+d,4+d,color,w);line(cx-d,4+d,cx+d,4-d,color,w)
+    }
+    c.translate(base,0)
+    numerals(c,label,h,col)
+    star(c,number*.87,-h*.42,6+3*pop,'#fff')
+    c.restore()
+  }
+  function jewel(c,x,y,d,col='#36e7ff'){
+    c.save();c.translate(x,y);c.scale(d/24,d/24)
+    poly(c,[-24,-5,-13,-18,13,-18,24,-5,0,21],col,ink,6)
+    poly(c,[-24,-5,0,21,-10,-5],'#19499b87')
+    poly(c,[24,-5,0,21,10,-5],'#34207196')
+    poly(c,[-24,-5,-13,-18,-7,-5,0,-18,10,-6,13,-18,24,-5],'#ffffffaa')
+    poly(c,[-10,-5,0,-18,10,-5],'#ffffff6c')
+    poly(c,[-24,-5,-13,-18,13,-18,24,-5,0,21],col+'00',cream,2)
+    poly(c,[-21,-6,22,-6,12,-3,-19,-3],'#ffffffbd')
+    star(c,-12,-11,9,'#ffffff')
+    c.restore()
+  }
+  function wagon(c,ui,r,t){
+    const {box,dot,fade,line,text}=ui
+    c.save();c.translate(205,98)
+    for(const d of [-1,1]){
+      dot(34*d,46,17,'#6d4550',ink,5)
+      dot(34*d,46,10,'#e29238',gold,3)
+      dot(34*d,46,5,ink)
+    }
+    glow(c,ui,0,-32,82,'#ff9135b0')
+    c.save();c.translate(0,Math.sin(t*3)*2)
+    jewel(c,-31,-26,27,'#ff6a73')
+    jewel(c,32,-29,26,'#8d80ff')
+    jewel(c,1,-41,35)
+    c.restore()
+    poly(c,[-67,-15,67,-15,52,36,-52,36],fade(-15,36,'#f5a842','#b45321','#75301b'),ink,6)
+    box(0,-16,140,13,6,fade(-23,-10,cream,gold,'#ac4a18'),ink,3)
+    for(const d of [-1,1]){
+      line(d*56,-6,d*47,28,'#ffba4f',5)
+      dot(d*52,6,3,cream)
+    }
+    text(Math.min(8,9-r.left-Number(!!r.ball))+'/8',0,12,36,cream,'#5a1613',6)
+    c.restore()
+  }
+  function chest(c,ui,r,t,still){
+    const {box,dot,fade,line}=ui,open=r.depth>=r.goal
+    const age=r.rush.elapsed-r.rush.goalAt
+    const k=still||r.rush.goalAt==null||!r.ball||r.ball.settle?1:clamp(age/.52,0,1)
+    const lift=1-(1-k)**3+.23*Math.sin(k*Math.PI)
+    c.save();c.translate(736,99)
+    const metal=(y,h)=>fade(y,y+h,cream,'#ffc436','#ea801a','#983610')
+    glow(c,ui,0,0,88,open?'#ffcd21ed':'#ffa11773')
+    c.save()
+    if(open){c.translate(-8*lift,-23*lift);c.rotate(-.19*lift)}
+    box(0,-20,126,62,22,metal(-50,60),ink,6)
+    box(0,-19,105,45,12,fade(-42,4,'#ff984d','#e64c1d','#822220'),'#9d3420',3)
+    for(const d of [-1,1])box(d*35,-21,12,53,4,metal(-46,52),'#8a3617',2)
+    c.restore()
+    if(open){
+      c.save();c.scale(1,lift)
+      glow(c,ui,0,-30,86,'#fff4aad6')
+      jewel(c,-27,-17,23,'#a5ff7f')
+      jewel(c,29,-18,29,'#ff7b9a')
+      jewel(c,0,-29+4*Math.cos(5*t),38)
+      c.restore()
+    }
+    box(0,19,128,61,11,metal(-11,60),ink,5)
+    box(0,21,108,37,5,fade(3,40,'#9c2b1d','#db5022','#812016'),'#8d371a',3)
+    for(const d of [-1,1]){
+      box(37*d,20,13,47,3,metal(0,47),'#8d3817',2)
+      dot(37*d,24,3,'#ffef90')
+    }
+    box(0,-2,136,14,5,metal(-10,15),'#773421',3)
+    box(0,9,40,38,10,metal(-11,38),ink,4)
+    if(open)star(c,0,8,15,cream)
+    else{dot(0,5,7,ink);line(0,9,0,18,ink,6)}
+    star(c,52,-34,10+4*Math.cos(3*t),cream)
+    if(open)star(c,-53,-49,13+6*Math.sin(5*t),cream)
+    if(open&&k<1)for(let i=0;i<7;i++){
+      const a=i*tau/7
+      star(c,Math.cos(a)*(30+54*k),-18+Math.sin(a)*(20+58*k),13*(1-k),cream)
+    }
+    c.restore()
+  }
+  function header(c,ui,r,s,art){
+    const {dot,line,box,fade,text}=ui,t=s.progress.still?0:r.time||0,pic=art.magma
+    c.save()
+    // Expand the carved crest from the original mine illustration into the
+    // top strip. The gameplay canvas below the launcher stays at its old scale.
+    if(pic)c.drawImage(pic,0,0,pic.width,pic.height*144/1672,0,0,941,183)
+    else{c.fillStyle='#411427';c.fillRect(0,0,941,183)}
+    for(const d of [-1,1]){
+      const x=470+310*d
+      c.fillStyle=fade(0,185,'#210e2600','#310f18','#230c16','#240e21f5')
+      c.fillRect(d<0?0:673,0,268,183)
+      line(x-106,164,x+106,164,'#401625',10)
+      line(x-106,161,x+106,161,'#ef8c38',4)
+    }
+    wagon(c,ui,r,t);chest(c,ui,r,t,s.progress.still)
+    for(const x of [68,872]){
+      dot(x,101,52,ink)
+      dot(x,94,51,fade(41,146,'#fff4a5','#e19237','#7e2d10','#ffb837'),ink,5)
+      dot(x,94,42,fade(51,135,'#ffb653','#d0611e','#97321a','#6f1b11'),'#5d1d1a',3)
+      dot(x,92,37,null,'#ffee9678',2)
+      c.beginPath();c.arc(x,95,35,3.72,5.51);c.strokeStyle='#fff9c493';c.lineWidth=6;c.stroke()
+    }
+    for(const d of [-1,1]){
+      line(76,97+d*17,57,97,'#731e14',15)
+      line(76,94+d*17,57,94,cream,10)
+    }
+    text('?',872,96,51,cream,'#8b2712',6)
+    const ok=r.depth>=r.goal
+    text(ok?r.depth+' 米':r.depth+' / '+r.goal+' 米',474,86,48,ok?'#fff689':cream,'#561218',6)
+    const w=300*Math.min(1,r.depth/r.goal)
+    box(475,138,302,29,15,'#280e1e','#a64616',2)
+    if(w>1){
+      const edge=325+w
+      box(325+w/2,138,w,25,13,fade(125,151,...(ok?
+        ['#ffffcb','#ffd843','#fe8c0d']:['#caffff','#3dffd5','#009994'])))
+      if(w>20)line(337,131,edge-9,131,'#ffffff85',4)
+      if(!s.progress.still)star(c,edge-4,134,9+3*Math.sin(t*8),cream)
+    }
+    for(let i=1;i<4;i++)line(325+i*75,132,325+i*75,144,'#ffce885c',3)
+    c.restore()
+  }
+  function meter(c,ui,r,s,seconds,view){
+    const {box,dot,line,text,fade}=ui
+    const v=r.rush,live=!!r.ball,remaining=live?seconds-v.elapsed:seconds
+    const n=live?(r.ball.settle?0:v.peak):3,hot=remaining<1
+    const burst=!s.progress.still&&live&&!r.ball.settle?v.bonus||0:0
+    const brass=fade(214,285,'#fff9c0','#ed9a3b','#aa4219','#ffbf47')
+    box(470,250,684,68,23,brass,ink,4)
+    box(470,250,669,55,16,fade(223,277,'#401423','#291021','#561b1c'),'#81271e',2)
+    const y=250
+    if(view&&view.marble)view.marble(s,173,y,21,undefined,0,r.time||0)
+    else dot(173,y,21,'#2ddffe',cream,2)
+    text('×'+n,250,y+2,38+burst*9,n>=18?'#fff477':'#dcfcff',ink,4)
+    jewel(c,655,y,21,'#22eff9')
+    text(r.score,737,y+2,r.score>=100000?26:r.score>=10000?32:35,cream,ink,4)
+    for(const x of [319,621])line(x,y-15,x,y+15,'#ffcb6577',3)
+    box(470,y,271,45,22,'#34101a','#d08239',3)
+    const bar=265*remaining/seconds
+    if(bar>1){
+      box(337+bar/2,y,bar,39,21,fade(230,270,...(hot?
+        ['#ffcf8d','#ff4733','#b70d30']:['#fff9a9','#ffae11','#de500b'])))
+      if(bar>28)line(351,y-11,337+bar-12,y-11,'#fffcc499',6)
+    }
+    text((Math.ceil(remaining*10-1e-7)/10).toFixed(1)+' 秒',470,y+2,36,cream,'#722312',6)
+    if(burst>0){
+      c.save();c.globalAlpha=Math.min(1,burst*5)
+      text('+'+v.added,291,325-(.45-burst)*75,45,'#7affff',ink,6)
+      c.restore()
+    }
+  }
+  return {impact,follow,visible,size,floating,header,meter}
+})()
+if(typeof module!=='undefined')module.exports=MineFX
+
+</script>
+<script>
+'use strict'
+
 // Two independent playfields. The host owns the charge meter, attempt cost,
 // remaining shots and result panel. All simulation state is JSON-safe.
 const Depth=(()=>{
   const Body=typeof module==='undefined'?CompanionBody:require('./companion-body.js')
   const Spin=typeof module==='undefined'?MarbleSpin:require('./spin.js')
   const FX=typeof module==='undefined'?Combat:require('./combat.js')
+  const mineFX=typeof module==='undefined'?MineFX:require('./mine-fx.js')
   const left=125,right=815,top=279,gate=1127,radius=19
   const drums=[[263,515],[677,515],[470,720],[263,925],[677,925]]
   const lanes=[177,355,585,763]
@@ -4562,6 +4865,8 @@ const Depth=(()=>{
       const v=r.rush
       v.elapsed=v.broken=v.hits=v.bonus=v.added=v.dropped=0
       v.peak=3
+      v.float=null
+      v.goalAt=null
       // Leave the leading shot on the player's chosen line.
       for(const side of [-1,1])child(r,r.ball,angle+side*.18,820,.1)
     }
@@ -4794,12 +5099,13 @@ const Depth=(()=>{
       cue('peg',{index:i})
       return
     }
+    if(r.rush&&r.depth<r.goal&&row.n>=r.goal)r.rush.goalAt=r.rush.elapsed
     r.depth=Math.max(r.depth,row.n)
     r.broken++
     if(r.rush){
       const v=r.rush
       v.broken++
-      v.breakAt=v.elapsed
+      mineFX.impact(r,x,y)
       v.best=Math.max(v.best,v.broken)
       if(v.broken%(chain*2)===0)v.sweep=true
       if(v.broken%chain===0){
@@ -4939,10 +5245,12 @@ const Depth=(()=>{
       }
     }
     if(v&&v.sweep)sweep(r,cue)
+    if(v&&v.float)mineFX.follow(r,dt)
     if(v&&v.elapsed>=seconds-1e-8){
       v.elapsed=seconds
       for(const b of [r.ball,...r.extras])effect(r,'recall',b.x,b.y,'#95ffff')
       r.extras=[]
+      v.float=null
       r.ball.settle=r.ball.age
       cue('pocket')
     }
@@ -5155,28 +5463,7 @@ const Depth=(()=>{
       dot(470,324,45,brass,ink,5)
       dot(470,324,34,'#1e1022','#72311a',5)
       dot(470,324,31,null,'#ffde80',2)
-      if(r.rush){
-        const v=r.rush,live=r.phase==='roll',n=live?v.peak:3
-        const remaining=live?seconds-v.elapsed:seconds
-        const burst=!s.progress.still&&live?v.bonus||0:0
-        const hot=remaining<1
-        box(470,251,676,66,30,'#351323',brass,5)
-        box(470,251,242,60,27,'#200d1c',brass,5)
-        const bar=230*remaining/seconds
-        if(bar>1)box(355+bar/2,251,bar,48,24,gradient(227,47,...(hot?
-          ['#ff8664','#e63626','#952137']:['#fff7a3','#faae1a','#e55311'])))
-        const tenth=Math.ceil(remaining*10-1e-7)/10
-        text(tenth.toFixed(1)+' 秒',470,253,39,cream,ink,7)
-        text(n+' 珠',240,254,38+Math.round(12*burst),n>=limit?'#ffe665':'#92f7ff',ink,4)
-        star(632,251,17,4,'#8cffff')
-        text(r.score,720,254,r.score>=100000?27:33,cream,ink,4)
-        if(burst>0){
-          c.save();c.globalAlpha=Math.min(1,burst*5)
-          text('+'+v.added,291,325-(.45-burst)*75,45,'#7affff',ink,6)
-          c.restore()
-        }
-        return
-      }
+      if(r.rush)return mineFX.meter(c,ui,r,s,seconds,view)
       box(470,255,283,68,31,brass,ink,4)
       box(470,255,263,51,21,'#321119','#8f4022',3)
       const energy=r.ball?r.ball.energy:4
@@ -5443,6 +5730,7 @@ const Depth=(()=>{
     chamber()
     c.beginPath();c.rect(109,top,722,994);c.clip()
     flashes()
+    if(r.rush)mineFX.floating(c,ui,r,s.progress.still)
     if(!wind)capsules()
     c.restore()
   }
@@ -7534,31 +7822,13 @@ const AimTable=(()=>{
       }else dot(x,y,d-7,fade(y-d,y+d,'#080a22',dark,base+'8a'))
     }
   }
-  function combo(c,ui,v,still){
-    const {text,line}=ui,count=v.broken
-    const age=v.elapsed-v.breakAt
-    const kick=still||!(age>=0&&age<.23)?0:Math.sin(Math.PI*age/.23)
-    const scale=1+.10*kick
-    const color=count>=40?'#fff386':count>=20?'#ffcc4b':count>=10?'#ffefb1':'#fffbe6'
-    const size=39+36*(1-Math.exp(-count/23))
-    c.save();c.translate(677,93)
-    c.scale(scale,scale)
-    if(count>=10){
-      const glow=c.createRadialGradient(0,6,4,0,6,101)
-      glow.addColorStop(0,count>=40?'#ff7f00ea':'#fa4c1bb3');glow.addColorStop(1,'#ff822300')
-      ui.dot(0,6,101,glow)
-      for(const dir of [-1,1]){
-        line(dir*52,-36,dir*76,-45,color,4)
-        line(dir*48,-27,dir*65,-25,color,3)
-      }
+  function frame(c,ui,h,r,s,view,art){
+    if(r.rush){
+      const mineFX=typeof module==='undefined'?MineFX:require('./mine-fx.js')
+      mineFX.header(c,ui,r,s,art)
+      reserve(c,ui,r,s,view)
+      return
     }
-    text('击碎',0,-37,34,'#ffe09c','#581716',5)
-    const label='×'+count
-    c.scale(count>=100?.76:1,1)
-    text(label,0,29,size,color,'#6a160c',8)
-    c.restore()
-  }
-  function frame(c,ui,h,r,s,view){
     const {dot,line,box,fade,text}=ui
     const mine=r.mode==='mine',air=r.defense,dark=mine?'#361420':air?'#092644':'#131535'
     const light=mine?'#ffac48':air?'#6fffe7':'#58edff',gold='#ffcf77',cream='#fff6cb'
@@ -7595,18 +7865,13 @@ const AimTable=(()=>{
     const amount=air?r.wave+Number(r.phase==='ready'||r.phase==='charge'):mine?r.depth:r.count
     const reached=!air&&!mine&&r.count>=r.target
     const goal=air?10:mine?r.goal||10:reached?r.pegs.length:r.target
-    const heading=air?'弹珠生存':r.rush?'第 '+Math.min(8,9-r.left-Number(!!r.ball))+' / 8 轮':
+    const heading=air?'弹珠生存':
       mine?'主球 4 击 · 副球 2 击':'第 '+r.level+' 关  '+r.mapName
     text(heading,370,55,Math.min(44,Math.floor(410/heading.length)),cream,dark,6)
     box(370,128,387,55,28,dark,gold,3)
     const bar=Math.min(1,amount/goal)*373
     if(bar>1)box(left+bar/2,128,bar,42,21,fade(106,149,cream,light,mine?'#fa5b16':'#247fe4'))
     text(mine?amount>=goal?amount+' 米  ★':amount+' / '+goal+' 米':air?'第 '+amount+' / 10 波':reached?(amount===goal?'全部点亮':'已达标  '+amount+' / '+goal):amount+' / '+goal,370,130,35,'#fffef1',dark,7)
-    if(r.rush){
-      combo(c,ui,r.rush,s.progress.still||!r.ball||r.ball.settle)
-      reserve(c,ui,r,s,view)
-      return
-    }
     box(686,91,184,136,36,dark+'ce',blue,3)
     line(614,91,758,91,'#ffce702f',2)
     if(air)text('余 '+r.left+' 发',686,59,36,'#e3fcff',null)
@@ -8706,7 +8971,7 @@ const Challenge=(()=>{
         }
         if(mounted)c.restore()
         if(directed){
-          aim.frame(c,ui,h,r,s,view)
+          aim.frame(c,ui,h,r,s,view,art)
           aim.popup(c,ui,h,r,api,goal(r.mode,r),rec,d.still)
         }else{
           const info=api.hud(r)
@@ -13347,7 +13612,9 @@ document.body.style.setProperty("--board","url("+images['assets/oak.jpg']+")");
       liveDefense?'弹珠生存，已坚守 '+Math.floor(mode.elapsed)+' 秒，剩余爱心 '+mode.guard+'，击退 '+mode.kills+' 只，得分 '+mode.score+
         (s.hall.help?'，暂停':mode.phase==='choose'?'，选择强化':mode.phase==='done'?'，防线失守':mode.cooldown>0?'，冷却中':s.hall.drag?'，松手发射':'，按住发射器左右拖动'):
       mode&&mode.defense?'弹珠生存，第 '+(mode.wave+Number(mode.phase==='ready'||mode.phase==='charge'))+' 波，剩余爱心 '+mode.guard+'，击退 '+mode.kills+' 只，得分 '+mode.score+(mode.phase==='choose'?'，选择强化':''):
-      mode&&mode.mode==='mine'?'宝藏挖掘 '+mode.depth+' 米，剩 '+mode.left+' 轮，得分 '+mode.score+(mode.rush?'，击碎 ×'+mode.rush.broken+(mode.ball?mode.ball.settle?'，回收中':'，弹射中':mode.phase==='done'?'，挑战结束':'，按住发射器左右拖动'):''):
+      mode&&mode.mode==='mine'?'宝藏挖掘 '+mode.depth+' 米，剩 '+mode.left+' 轮，得分 '+mode.score+
+        (MineFX.visible(mode)?'，击碎 ×'+mode.rush.broken:'')+
+        (mode.rush?(mode.ball?mode.ball.settle?'，回收中':'，弹射中':mode.phase==='done'?'，挑战结束':'，按住发射器左右拖动'):''):
       mode?'剩余弹珠 '+mode.left+' 得分 '+mode.score:
       s.panel==='trial'?'单球试炼':s.panel==='secret'?'第 '+d.secret.run+' 关，剩余弹珠 '+Secret.remaining(d):
       inTown?'第 '+(d.run||d.stage)+' 关，'+Loot.bag(d):
