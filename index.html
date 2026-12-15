@@ -1817,37 +1817,15 @@ const Wild = (() => {
     if (!enabled(d)) return false
     if (!valid(id)) id=names.findIndex((_,i)=>available(d,i) || ready(d,i))
     if (!valid(id)) id=d.pet>=6 ? d.pet-6 : s.board
-    if (s.panel!=='wild') s.wildFrom=s.panel||''
-    s.wildId=valid(id) ? id : 0
-    s.wildPreview=-1
-    s.wildReveal=null
-    s.skillStudy=null
-    s.albumPose=null
-    s.panel='wild'
-    return true
+    // The table visitor is a shortcut into the same numbered roster as the treehouse.
+    const book=typeof module==='undefined'?Collection:require('./collection.js')
+    return book.openPet(game,6+(valid(id)?id:0))
   }
-  function dismiss(game) {
-    const s=game.s
-    if (s.panel!=='wild') return false
-    if(s.skillStudy){s.skillStudy=null;s.albumPose=null;return true}
-    s.wildReveal=null
-    s.albumPose=null
-    s.panel=s.wildFrom || ''
-    s.wildFrom=''
-    return true
-  }
-  function tile(i) {
-    return [i<4?198+i*181:289+(i-4)*181,i<4?398:567,165,151]
-  }
-  const form = i => [235+235*i,1009,218,108]
   const left=[298,1404,323,110], right=[642,1404,323,110]
-  const wildSkill=[603,900,391,81]
   const showing = s => s.progress.still || s.wildReveal.skip ? 1 :
     Math.max(0,Math.min(1,((s.collectionTime||0)-s.wildReveal.at)/1.08))
-  function tap(game,x,y) {
+  function tapReveal(game,x,y) {
     const {s}=game,d=s.progress,id=s.wildId
-    if (s.panel!=='wild') return false
-    if(s.skillStudy)return studyTap(game,x,y)
     const inside=([cx,cy,w,h])=>Math.abs(x-cx)<=w/2 && Math.abs(y-cy)<=h/2
     if (s.wildReveal) {
       if (showing(s)<1) s.wildReveal.skip=true
@@ -1861,44 +1839,8 @@ const Wild = (() => {
       }
       return true
     }
-    if (inside([803,208,133,133]) || !inside([470,825,836,1400])) return dismiss(game)
-    const slot=names.findIndex((_,i)=>inside(tile(i)))
-    const preview=[0,1,2].find(i=>inside(form(i)))
-    if (slot>=0 || preview!=null || inside([265,807,280,285])) {
-      if (slot>=0) { s.wildId=slot; s.wildPreview=-1; s.albumPose=null }
-      else if (preview!=null) s.wildPreview=preview
-      else nextPose(s)
-      if (game.cue) game.cue('switch')
-      return true
-    }
-    if (inside(wildSkill)) return openStudy(game,id+6)
-    if (inside(left)) {
-      if (!owned(d,id)) return dismiss(game)
-      if (d.pet!==id+6) {
-        d.pet=id+6
-        game.save()
-        if (game.cue) game.cue('switch')
-      }
-    } else if (inside(right)) {
-      if (affection(d,id)<6) {
-        if (lure(s,id)) {
-          game.save()
-          if (game.cue) game.cue('reward')
-        }
-        return true
-      }
-      const action=!owned(d,id) ? adopt : shiny(d,id) ? toggle : evolve
-      if (action(d,id)) {
-        s.wildPreview=-1
-        s.albumPose=null
-        if (action!==toggle) s.wildReveal={adopt:action===adopt,at:s.collectionTime||0}
-        game.save()
-        if (game.cue) game.cue(action===toggle?'switch':'evolve')
-      }
-    }
-    return true
+    return false
   }
-
   const ink='#672c11', cream='#fff4c6', gold='#ffda83', leaf='#135848'
   const pi=Math.PI
   function wash(c,y,h,...colors) {
@@ -1978,8 +1920,7 @@ const Wild = (() => {
     c.restore()
   }
 
-  // Both albums use global pet ids here. A pose belongs only to the open
-  // preview, so even a locked form can be explored without saving anything.
+  // Poses are temporary and never modify the player’s save.
   const poses=[0,3,4,5,6,1], stillPoses=[...poses,2]
   const poseNames=['站立','散步','迈步','飞扑','开饭','小憩','欢呼']
   function nextPose(s) {
@@ -2108,74 +2049,7 @@ const Wild = (() => {
     c.moveTo(819,194); c.lineTo(791,222)
     c.strokeStyle=cream; c.lineWidth=9; c.stroke()
   }
-  // Both albums share the same training screen and payment path. Keep the
-  // selected species fixed while it is open, including during a form preview.
-  function openStudy(game,id){
-    if(!training().owned(game.s.progress,id))return false
-    game.s.skillStudy={id,trained:false}
-    game.s.albumPose=null
-    if(game.cue)game.cue('switch')
-    return true
-  }
-  function studyTap(game,x,y){
-    const {s}=game,d=s.progress,v=s.skillStudy
-    const inside=([cx,cy,w,h])=>Math.abs(x-cx)<=w/2&&Math.abs(y-cy)<=h/2
-    if(inside(left)||inside([805,208,128,128])||!inside([470,825,836,1400])||
-       (inside(right)&&(v.trained||training().skillLevel(d,v.id)===3))){
-      s.skillStudy=null
-      s.albumPose=null
-    }else if(inside([470,516,344,361])){
-      nextPose(s)
-      if(game.cue)game.cue('switch')
-    }else if(inside(right)&&training().upgrade(d,v.id)){
-      v.trained=true
-      v.at=s.collectionTime||0
-      game.save()
-      if(game.cue)game.cue('evolve')
-    }
-    return true
-  }
-  function skillButton(c,d,id,bounds){
-    const [x,y,w,h]=bounds,lv=training().skillLevel(d,id)
-    const on=training().canUpgrade(d,id)
-    box(c,[x,y+4,w,h],31,'#743016')
-    box(c,bounds,31,wash(c,y-h/2,h,'#2da181','#095961'),cream,3)
-    text(c,LootRules.castNames[id]+' '+lv+'级  ·  '+(lv<3?'升级 ›':'查看 ›'),x-(on?12:0),y,34,cream,w-55)
-    if(on){dot(c,x+w/2-29,y,17,'#ef540b',gold,3);text(c,'↑',x+w/2-29,y-1,24,cream)}
-  }
-  function study(c,art,s){
-    const d=s.progress,v=s.skillStudy,id=v.id,T=training()
-    const lv=T.skillLevel(d,id),price=T.skillCost(d,id),can=T.canUpgrade(d,id)
-    const age=v.trained?Math.max(0,s.collectionTime-v.at):0
-    const t=d.still?0:s.collectionTime||0
-    frame(c,LootRules.castNames[id],T.name(d,id)+'  ·  '+(v.trained?'技能升至 '+lv+' 级':'领队技能 '+lv+' 级'),true)
-    aura(c,470,513,257,lv===3)
-    preview(c,art,s,id,Body.form(d,id),470,496,319)
-    for(let i=0;i<9;i++){
-      const a=i*pi*2/9+.53*t
-      const r=206+(v.trained&&!d.still?71*Math.sin(pi*Math.min(1,age)):0)
-      glint(c,470+Math.cos(a)*r,513+Math.sin(a)*r*.8,12+6*Math.sin(i*2+t*4),i%2?cream:'#ffac15')
-    }
-    text(c,'主线每球第 3 次有效碰撞时发动',470,722,34,leaf)
-    text(c,LootRules.traitText(id),470,767,33,'#b44713')
-    text(c,'点亮三色鼓，下一球另获领队助攻',470,815,29,ink)
-    for(let i=1;i<=3;i++){
-      const y=893+(i-1)*95,selected=i===lv
-      box(c,[470,y,695,82],31,selected?wash(c,y-42,84,'#299880','#105760'):'#fff6d2',
-        selected?gold:'#e9aa4a',4)
-      const color=selected?cream:ink
-      text(c,i+' 级',208,y,35,color)
-      text(c,'能量 +'+LootRules.skillPower(i),449,y,36,color)
-      text(c,i===1?'基础助攻':'助攻初始 +'+3*(i-1),691,y,30,color)
-      if(selected)glint(c,285,y,13,gold)
-    }
-    text(c,v.trained?'升级成功，下一球起生效':!price?'技能已达满级':'升级消耗  '+LootRules.cost(price),470,1183,39,leaf)
-    text(c,'持有  '+LootRules.bag(d),470,1247,32,ink,686)
-    if(!can&&price&&!v.trained)text(c,'通关收集材料，达成目标可多得灵晶',470,1302,28,'#9b4111')
-    button(c,left,'返回图鉴',true)
-    button(c,right,v.trained||!price?'完成':can?'升至 '+(lv+1)+' 级':'材料不足',v.trained||!price||can)
-  }
-  function showReveal(c,art,s,id,t) {
+  function showReveal(c,art,s,id=s.wildId,t=s.collectionTime||0) {
     const d=s.progress,first=s.wildReveal.adopt
     frame(c,first?'收养成功':'进化成功',first?'新的伙伴已经搬进家园':'领队助攻技能提升',false)
     const f=showing(s), before=Math.min(1,f/.4), after=Math.max(0,(f-.33)/.67)
@@ -2215,107 +2089,9 @@ const Wild = (() => {
       button(c,right,d.pet===id+6?'继续带队':'设为领队',true)
     }
   }
-  function entry(c,art,d,i,selected,t) {
-    const bounds=tile(i),[x,y,w,h]=bounds
-    const p=get(d,i),goal=available(d,i)||ready(d,i)
-    box(c,[x,y+4,w,h],29,'#c57c30')
-    box(c,bounds,29,selected?wash(c,y-h/2,h,'#60b18a','#16624e'):p.stage?'#fffad8':'#f5cf90',
-      selected?'#0e5347':'#e3a251',selected?6:3)
-    c.save()
-    if (!p.stage && !selected) c.globalAlpha=p.heart ? .83 : .53
-    sprite(c,art,d,i,x,y-18,101,t)
-    c.restore()
-    text(c,names[i],x,y+49,30,selected?cream:ink,w-16)
-    if (goal || i+6===d.pet) {
-      const bx=x+w/2-16,by=y-h/2+22
-      dot(c,bx,by,21,goal?'#d7480e':leaf,cream,3)
-      text(c,goal?'!':'领',bx,by,26,cream)
-    } else if (p.heart && !p.stage) {
-      heart(c,x+w/2-22,y-h/2+24,16,true)
-    }
-  }
-  function instructions(c,s,id) {
-    const d=s.progress,p=get(d,id),home=worlds[id].name
-    const current=d.pet===id+6
-    if (!p.stage) {
-      for (let i=0;i<6;i++) heart(c,179+49*i,1135,18,i<p.heart)
-      text(c,homeCleared(d,id)?'家乡已通关':'需通关'+home,619,1136,31,leaf,345)
-      const hint=p.heart===6?'好感已满，收养需 '+LootRules.cost(adoptCost):
-        p.bait?treats[id]+'已放好，下次获得好感额外 +1':'放置'+treats[id]+'可额外 +1，好感满 6 点后收养'
-      text(c,hint,470,1186,33,ink,680)
-      text(c,p.heart===6?'持有  '+LootRules.bag(d):'碰钉 2 次 +1   ·   '+tricks[id]+' +2，取最高',470,1241,30,leaf,680)
-      if(p.heart<6)text(c,'收养消耗  '+LootRules.cost(adoptCost),470,1286,28,ink,670)
-      const back={gallery:'图鉴',home:'家园',town:'小镇'}[s.wildFrom]||'机台'
-      button(c,left,'返回'+back,true)
-      const title=p.heart===6?available(d,id)?'收养':homeCleared(d,id)?'材料不足':'需通关家乡':p.bait?'已放置':resting(s)?'放置'+treats[id]:'落球后放置'
-      button(c,right,title,p.heart===6?available(d,id):!p.bait&&resting(s))
-    } else {
-      const goal=p.stage===1 ? 1 : 3
-      const title=goal===1?'进化条件   ·   带队 '+p.xp+'/5   ·   印记 '+p.marks+'/1':
-        shiny(d,id)?'异色已解锁   ·   '+(p.alt?'正在使用异色':'正在使用原色'):'异色条件   ·   印记 '+p.marks+'/3'
-      text(c,title,470,1137,35,leaf,676)
-      const done=goal===p.marks
-      if (goal===1){
-        text(c,done?'已集齐家乡印记，在主线带队获得历练':
-          home+'带队'+tricks[id]+'，再打 '+(3-p.miss)+' 球保底',470,1188,30,ink,682)
-        text(c,'进化需  '+LootRules.cost(evolveCost),470,1239,30,leaf)
-        text(c,'持有  '+LootRules.bag(d),470,1284,29,ink,673)
-      }else if (done) {
-        text(c,'切换外观会同步更新机台和家园',470,1216,33)
-        text(c,'外观不会改变领队技能',470,1274,30,'#8e4416')
-      } else {
-        text(c,'在'+home+'带队'+tricks[id]+'，得 1 枚印记',470,1216,33,ink,690)
-        text(c,'若未触发，再在家乡带队 '+(3-p.miss)+' 次也能获得',470,1274,30,'#8e4416')
-      }
-      button(c,left,current?'当前领队':'设为领队',!current)
-      button(c,right,shiny(d,id)?p.alt?'换回原色':'换上异色':goal===1?done&&p.xp===5&&!ready(d,id)?'材料不足':'特殊进化':'异色未解锁',ready(d,id)||shiny(d,id))
-    }
-  }
-  function draw(c,art,s) {
-    if (s.panel!=='wild') return
-    const d=s.progress,id=s.wildId,t=d.still ? 0 : s.collectionTime||0
-    const p=get(d,id), current=p.alt?2:p.stage===2?1:0
-    const row=s.wildPreview>=0?s.wildPreview:current
-    const isPreview=row!==current
-    const info=effect(d,id,row===0?1:2),parts=info.skill.split('、')
-    c.save()
-    c.lineJoin='round'
-    c.lineCap='round'
-    c.fillStyle='rgba(33,12,6,.75)'
-    c.fillRect(0,0,941,1672)
-    if (s.skillStudy) { study(c,art,s); c.restore(); return }
-    if (s.wildReveal) { showReveal(c,art,s,id,t); c.restore(); return }
-    const total=names.filter((_,i)=>owned(d,i)).length
-    const colors=names.filter((_,i)=>shiny(d,i)).length
-    frame(c,'野生图鉴','已收养 '+total+' / 7    ·    异色 '+colors+' / 7',true)
-    names.forEach((_,i)=>entry(c,art,d,i,id===i,t))
-    box(c,[470,873,731,419],40,wash(c,663,419,'#fff9d9','#ffe4a6'),'#e5a451')
-    aura(c,265,806,163,row===2)
-    if (!preview(c,art,s,id+6,row,265,795,229)) sprite(c,art,d,id,265,810+4*Math.sin(t*2.4),252,t,row)
-    else if (row===2) shimmer(c,265,795,209,t)
-    glint(c,160,718,20,'#ffc342')
-    glint(c,375,891,17,'#ffa819')
-    text(c,info.name,601,706,46,leaf,390)
-    const caption=isPreview && row===2 && !shiny(d,id) ? '异色预览 · 进化后攒 3 枚印记' :
-      worlds[id].name+'  ·  '+(isPreview?['初始预览','进化预览','异色预览'][row]:'领队助攻')
-    text(c,caption,601,754,29,'#a24a12',396)
-    text(c,parts[0],601,796,31,ink,405)
-    text(c,parts.slice(1).join('、'),601,835,31,ink,405)
-    if(p.stage)skillButton(c,d,id+6,wildSkill)
-    else text(c,'收养后学习「'+LootRules.castNames[id+6]+'」',601,902,32,leaf,386)
-    for (let i=0;i<3;i++) {
-      const [x,y,w,h]=form(i),on=i===row
-      box(c,[x,y,w,h-8],32,on?leaf:'#f6ca79',on?'#dca344':'#e6a347',3)
-      sprite(c,art,d,id,x-56,y,83,t,i)
-      text(c,['初始','进化','异色'][i],x+42,y,34,on?cream:ink)
-    }
-    box(c,[470,1206,730,222],32,'#fff0ba','#e2a450',3)
-    instructions(c,s,id)
-    c.restore()
-  }
   return {names,init,get,enabled,owned,affection,available,name,ready,shiny,feed,lure,adopt,evolve,train,toggle,
-    hit,assist,extra,effect,open,dismiss,tap,sprite,table,tableTap,draw,nextPose,preview,
-    adoptCost,evolveCost,openStudy,studyTap,skillButton,study}
+    hit,assist,extra,effect,open,sprite,table,tableTap,showReveal,tapReveal,nextPose,preview,
+    adoptCost,evolveCost,tricks,treats,homeCleared}
 })()
 if (typeof module!=='undefined') module.exports=Wild
 
@@ -2476,6 +2252,13 @@ const Rewards = (() => {
   const number = n => Number.isSafeInteger(n) && n > 0 ? n : 0
   const valid = id => Number.isInteger(id) && id >= 0 && id < total
   const stamps = d => Math.floor(number(d.score) / 1000)
+  // These two designs are still in the five-card score rotation. A separate
+  // receipt records a new first clear without granting cards for old saves.
+  const earlyBosses=[0,4]
+  const earlyBit=id=>id===0?1:id===4?2:0
+  function firstClear(d,stage){
+    if(stage===d.stage && (stage===1||stage===2) && !d.clears[stage-1])d.bossCards|=1<<(stage-1)
+  }
   const bits = n => {
     let count = 0
     for (; n; n &= n - 1) count++
@@ -2497,7 +2280,7 @@ const Rewards = (() => {
   }
   function copies(d,id) {
     if (!valid(id)) return 0
-    if (id < cycle) return Math.floor((stamps(d)+cycle-1-id)/cycle)
+    if (id < cycle) return Math.floor((stamps(d)+cycle-1-id)/cycle)+Number(!!(d.bossCards&earlyBit(id)))
     const {value,goal} = rule(d,id)
     return value >= goal ? 1 : 0
   }
@@ -2509,41 +2292,87 @@ const Rewards = (() => {
     return mask
   }
 
-  // The score and achievements alone confer ownership. These two cursors
-  // remember which celebrations were acknowledged, even across a relaunch.
+  // Ownership is independent of the presentation. The cursors remember which
+  // score, first-clear and achievement rewards have been acknowledged.
   function init(d,old=d) {
+    d.bossCards=number(old.bossCards)&3
+    d.seenBossCards=number(old.seenBossCards)&d.bossCards
     d.seenCards = Math.min(stamps(d),old.seenCards == null ? stamps(old) : number(old.seenCards))
     d.seenBadges = number(old.seenBadges) & badges(d)
+    if(Array.isArray(old.heldCards)){
+      d.heldCards=old.heldCards.slice(0,cycle).filter(item=>item&&valid(item.id)&&item.id<cycle&&number(item.quantity))
+        .map(({id,quantity,fresh})=>({id,quantity:Math.min(copies(d,id),quantity),fresh:!!fresh}))
+    }
     d.card = owned(d,old.card) ? old.card : 0
+  }
+  function scoreItems(d,start,end,held=[]){
+    const items=held.map(item=>({...item}))
+    for (let i=start; i<Math.min(end,start+cycle); i++) {
+      const id=i%cycle,quantity=Math.ceil((end-i)/cycle)
+      const prior=items.find(item=>item.id===id)
+      if(prior)prior.quantity+=quantity
+      else items.push({id,quantity,fresh:i<cycle&&!(d.seenBossCards&earlyBit(id))})
+    }
+    return items
   }
   function pending(d) {
     const end=stamps(d), start=Math.min(end,number(d.seenCards))
     const mask=badges(d), freshMask=mask & ~d.seenBadges
+    const bosses=d.bossCards&3
     const items=[]
+    const scores=scoreItems(d,start,end,d.heldCards)
+    for(const id of earlyBosses){
+      if(!(bosses&~d.seenBossCards&earlyBit(id)))continue
+      const i=scores.findIndex(item=>item.id===id)
+      const score=i<0?null:scores.splice(i,1)[0]
+      items.push({id,quantity:1+(score?score.quantity:0),fresh:!!(score&&score.fresh)||end<=id,boss:true})
+    }
     // Unique milestones come first, then up to five stacks in draw order.
     for (let id=cycle; id<total; id++) {
       if (freshMask & (1 << (id-cycle))) items.push({id,quantity:1,fresh:true})
     }
-    for (let i=start; i<Math.min(end,start+cycle); i++) {
-      items.push({id:i%cycle,quantity:Math.ceil((end-i)/cycle),fresh:i<cycle})
-    }
-    return {items,end,mask,count:end-start+bits(freshMask)}
+    items.push(...scores)
+    return {items,end,mask,bosses,count:items.reduce((n,item)=>n+item.quantity,0)}
   }
   function scan(s,batch=pending(s.progress)) {
     s.awardCount=batch.count
     s.award=s.awardCount>0
     return s.awardCount
   }
-  function open(s) {
+  function open(s,batch=pending(s.progress)) {
     if (s.panel==='award' && s.cardBatch) return true
-    const batch=pending(s.progress)
     if (!scan(s,batch)) return false
+    if(s.phase==='hit'&&s.attack&&s.attack.win){
+      // A pending older achievement must not hide the boss just defeated.
+      const id=s.board<2?earlyBosses[s.board]:s.board+3
+      const index=batch.items.findIndex(item=>item.id===id&&(id>=cycle||item.boss))
+      if(index>0)batch.items.unshift(batch.items.splice(index,1)[0])
+    }
     s.cardBatch=batch
     s.rewardPage=0
     s.reveal=s.progress.still ? 1 : 0
     s.panel='award'
     s.award=false
     return true
+  }
+  // Challenge points can cross the next thousand while the town still has
+  // uncollected cards from an older save. Only present and receipt this run.
+  function challenge(s,points) {
+    const d=s.progress,end=stamps(d)
+    const start=Math.max(number(d.seenCards),Math.floor(Math.max(0,d.score-number(points))/1000))
+    if(start>=end)return false
+    const held=scoreItems(d,number(d.seenCards),start,d.heldCards)
+    const batch={items:scoreItems(d,start,end),end,count:end-start,held,
+      mask:d.seenBadges,bosses:d.seenBossCards}
+    if(s.panel!=='challenge'||!open(s,batch))return false
+    s.afterAward='challenge'
+    return true
+  }
+  function fusion(s){
+    const d=s.progress,id=12,bit=1<<(id-cycle)
+    if(s.panel!=='gallery'||bits(d.hybrids&7)!==1||(d.seenBadges&bit))return false
+    return open(s,{items:[{id,quantity:1,fresh:true}],count:1,end:d.seenCards,
+      held:d.heldCards,mask:d.seenBadges|bit,bosses:d.seenBossCards})
   }
   function update(s,dt) {
     if (s.panel==='award') s.reveal=s.progress.still ? 1 : Math.min(1,s.reveal+dt/1.85)
@@ -2565,6 +2394,9 @@ const Rewards = (() => {
         if (batch) {
           d.seenCards=batch.end
           d.seenBadges=batch.mask
+          d.seenBossCards=batch.bosses
+          if(batch.held&&batch.held.length)d.heldCards=batch.held
+          else delete d.heldCards
           if (!s.afterAward) s.collection={key:'card',id:batch.items[s.rewardPage].id}
         }
         s.panel=s.afterAward || ''
@@ -2572,6 +2404,7 @@ const Rewards = (() => {
         s.cardBatch=null
         s.rewardPage=0
         scan(s)
+        if(!s.panel&&game.cardsCollected)game.cardsCollected()
         game.save()
       }
       return true
@@ -2647,10 +2480,14 @@ const Rewards = (() => {
       star(138,476,16,cream)
       star(343,692,21,cream)
       box(597,482,232,50,24,'#973e17')
-      text(title,597,484,30,cream)
+      const dual=!!earlyBit(id)
+      text(dual?'首胜 · 千分':title,597,484,30,cream)
       text(names[id],597,555,51,ink,433)
-      text(unlocked && id<cycle ? '每 1000 分出卡，五款轮换' : task,597,620,32,'#843714',425)
-      const length=395*Math.min(1,value/goal)
+      const stage=id===0?1:2
+      const alreadyWon=dual&&d.stage>stage&&!(d.bossCards&earlyBit(id))
+      const detail=dual&&!alreadyWon?'第 '+stage+' 关首胜或累计 '+goal+' 分':unlocked&&id<cycle?'每 1000 分出卡，五款轮换':task
+      text(detail,597,620,32,'#843714',425)
+      const length=395*(unlocked?1:Math.min(1,value/goal))
       box(597,672,403,21,10,'#a35b2c')
       if (length>0) box(399.5+length/2,672,length,13,Math.min(length/2,6),unlocked?'#73df96':'#ffdc4b')
       const status=unlocked ? copiesLabel+(id<cycle?'   ·   再得 '+(1000-number(d.score)%1000)+' 分出卡':'   ·   限定纪念') :
@@ -2837,7 +2674,9 @@ const Rewards = (() => {
       const d=s.progress, batch=s.cardBatch || pending(d)
       const page=s.rewardPage || 0, item=batch.items[page]
       if (!item) return
-      const {id,quantity,fresh}=item, {kind,title,task}=rule(d,id)
+      const {id,quantity,fresh}=item
+      const {kind,title,task}=item.boss?
+        {kind:'boss',title:'首胜纪念',task:'首次击败'+names[id]+(quantity>1?'  ·  同时获得千分卡 ×'+(quantity-1):'')}:rule(d,id)
       const p=d.still ? 1 : s.reveal
       const pages=batch.items.length
       frame(fresh?'全新积分卡':'再次获得',title+'   ·   共 '+batch.count+' 张'+
@@ -2858,7 +2697,7 @@ const Rewards = (() => {
       } else {
         c.globalAlpha=ease((p-.405)/.11)
         text(names[id]+'  ×'+quantity,470,1180,55,ink,714)
-        const line=id<cycle?'这款已有 '+copies(d,id)+' 张   ·   距下一张积分卡还差 '+(1000-number(d.score)%1000)+' 分':task
+        const line=kind==='score'?'这款已有 '+copies(d,id)+' 张   ·   距下一张积分卡还差 '+(1000-number(d.score)%1000)+' 分':task
         text(line,470,1252,33,'#813514',713)
       }
       c.restore()
@@ -2873,7 +2712,7 @@ const Rewards = (() => {
       c.restore()
     }
   }
-  return {init,pending,scan,open,update,tap,create,names,total,owned,unlocked:owned,copies,count}
+  return {init,firstClear,pending,scan,open,challenge,fusion,update,tap,create,names,total,owned,unlocked:owned,copies,count}
 })()
 if (typeof module!=='undefined') module.exports=Rewards
 
@@ -3634,9 +3473,7 @@ const Campaign=(()=>{
     return {n,board,special,name,boss,balls:budgets[board],hp}
   }
   function cap(d){
-    let count=Math.floor(safe(d.score)/1000)
-    for(let i=5;i<rewards.names.length;i++)if(rewards.owned(d,i))count++
-    return 30+count
+    return rewards.names.reduce((cap,_,id)=>cap+rewards.copies(d,id),30)
   }
   function init(d,old,now){
     // Existing players retain access to all boards up to their last unlocked
@@ -5788,13 +5625,16 @@ const Challenge=(()=>{
   const get=(d,k)=>d.challenge&&d.challenge.mode===k?d.challenge:d.bench[k]
   function open(game,resume=false){
     const {s}=game
+    if(s.panel==='award')return
     s.townWelcome=false
     s.panel='challenge'
     s.hall={current:resume?s.progress.challenge:null,day:day(game.now()),trail:[],acc:0,clock:0}
     s.notice=''
+    const r=s.hall.current
+    if(r&&r.phase==='done'&&r.reward&&Cards.challenge(s,r.reward.points))game.cue('reward')
   }
   function start(game,mode){
-    if(!ids.includes(mode))return
+    if(!ids.includes(mode)||game.s.panel==='award')return
     const {s}=game,h=s.hall,d=s.progress
     h.day=day(game.now())
     let r=get(d,mode)
@@ -5849,14 +5689,15 @@ const Challenge=(()=>{
     gain.materials=loot.grant(d,drops)
     d.house.snacks+=gain.snacks
     d.score+=gain.points
-    Cards.scan(game.s)
-    game.cue(cleared?'fanfare':'hit')
+    if(Cards.challenge(game.s,gain.points))game.cue('reward')
+    else game.cue(cleared?'fanfare':'hit')
   }
   function cancel(game){
     const h=game.s.hall
     if(h&&h.current&&h.current.phase==='charge')h.current.phase='ready'
   }
   function dismiss(game){
+    if(game.s.panel==='award')return
     const {s}=game,h=s.hall,d=s.progress
     if(h.current){
       const r=h.current
@@ -5879,6 +5720,7 @@ const Challenge=(()=>{
   const at=(x,y,a,b,w,h)=>Math.abs(x-a)<w/2&&Math.abs(y-b)<h/2
   const row=i=>410+i*222
   function down(game,x,y){
+    if(game.s.panel==='award')return
     const {s}=game,h=s.hall,r=h.current
     if(at(x,y,98,90,167,130)){dismiss(game);return}
     if(!r){
@@ -5907,6 +5749,7 @@ const Challenge=(()=>{
     game.save()
   }
   function update(game,dt){
+    if(game.s.panel==='award')return
     const {s}=game,h=s.hall,r=h.current
     if(!r||r.mode==='daily')h.day=day(game.now())
     if(!r)return
@@ -6416,7 +6259,7 @@ const Session = (() => {
     }
     function startStage(n){
       const d=progress
-      if(!Number.isSafeInteger(n)||n<1||!['ready','defeat'].includes(s.phase)||d.pending)return false
+      if(!Number.isSafeInteger(n)||n<1||!['ready','defeat'].includes(s.phase)||d.pending||s.panel==='award')return false
       if(n>d.stage)return warn('先通过第 '+d.stage+' 关')
       if(d.run&&n!==d.run)return warn('先完成进行中的第 '+d.run+' 关')
       if(d.secret&&d.secret.result)return side.resume(game)
@@ -6662,6 +6505,7 @@ const Session = (() => {
       if(a.win||a.lost){
         const total=capacity(progress),left=progress.stock
         a.stars=a.win?(2*left>=total?3:4*left>=total?2:1):0
+        if(s.quest&&a.win)cards.firstClear(progress,s.stage)
         if(s.quest)a.loot=loot.bank(progress,s.quest,a)
         if(journey)route.record(progress,s.stage,a.stars)
         else progress.run=0
@@ -6689,7 +6533,12 @@ const Session = (() => {
       progress.hp = progress.health[progress.board]
       progress.score += a.score
       if (journey && journey.hit) journey.hit(s)
-      cards.scan(s)
+      // Ownership, loot and the pending presentation commit together. On a
+      // restart the result can be shown without running impact a second time.
+      if(cards.scan(s)&&s.quest){
+        progress.cardFinish={stage:s.stage}
+        if(a.win||a.lost)progress.cardFinish.attack=a
+      }
       store()
       s.lastHit = s.time
       emit('burst', 464, 476, a.big, 0.78)
@@ -6704,6 +6553,32 @@ const Session = (() => {
     function resume() {
       if (s.panel || s.phase !== 'ready') return
       if (cards.open(s)) sound('reward')
+    }
+    function result(){
+      if(s.attack.lost){change('defeat');sound('nap')}
+      else {change('victory');sound(s.attack.tour?'tour':'fanfare')}
+    }
+    function cardsCollected(){
+      if(!progress.cardFinish)return
+      delete progress.cardFinish
+      if(s.phase==='hit'&&s.elapsed>=.88)result()
+    }
+    function restoreCards(receipt){
+      if(!journey||!receipt||!cards.pending(progress).count)return false
+      const n=number(receipt.stage,0),a=receipt.attack
+      if(!n||n>progress.stage||n%5===0||route.level(n).board!==progress.board)return false
+      if(a){
+        if(progress.run||!(a.win||a.lost)||!a.loot||!Array.isArray(a.loot.items))return false
+        s.attack=a
+        s.stage=n
+        prepareQuest()
+        s.displayHP=a.win?0:progress.hp
+        change('hit')
+        s.elapsed=.88
+      }else if(progress.run!==n)return false
+      progress.cardFinish=receipt
+      cards.open(s)
+      return true
     }
     function next() {
       if (s.board !== progress.board || (s.attack && s.attack.win)) showBoard()
@@ -6723,7 +6598,7 @@ const Session = (() => {
       if (clock > 0.2) { refill(); clock = 0 }
       if (s.panel) {
         if (s.panel === 'award') cards.update(s,dt)
-        if (s.panel === 'gallery' || s.panel === 'wild') s.collectionTime+=dt
+        if (s.panel === 'gallery') s.collectionTime+=dt
         return
       }
       s.time += dt
@@ -6746,9 +6621,9 @@ const Session = (() => {
         case 'return': if (s.elapsed >= s.attack.duration) impact(); break
         case 'hit':
           if (s.elapsed >= .88) {
-            if(s.attack.lost){change('defeat');sound('nap')}
-            else if (!s.attack.win) next()
-            else { change('victory'); sound(s.attack.tour?'tour':'fanfare') }
+            if(!s.attack.win&&!s.attack.lost)next()
+            else if(progress.cardFinish&&cards.open(s))sound('reward')
+            else result()
           }
           break
         case 'victory':
@@ -6791,15 +6666,17 @@ const Session = (() => {
       sound('switch')
     }
     const game={s,press,release,cancel,update,toggle,refill,switchBoard,save:store,resume,cue:sound,
-      startStage,finishSpecial,leaveSpecial,leaveDefeat,warn,pay,continueStage}
+      startStage,finishSpecial,leaveSpecial,leaveDefeat,warn,pay,continueStage,cardsCollected}
     if(journey)game.prize=(id,stars)=>journey.prize(progress,id,stars)
-    if(progress.house&&!progress.run&&!progress.house.unlocked&&!progress.pending) {
+    const restored=!progress.pending&&restoreCards(old.cardFinish)
+    if(!restored&&progress.house&&!progress.run&&!progress.house.unlocked&&!progress.pending) {
       // An unopened first table is immediately playable and pays on release.
       if(old.stage!=null||!old.hp)resetBoard(1)
       else progress.stock=LIMIT
       s.arrival=0
     }
     refill()
+    if(restored)return game
     // An interrupted shot has already paid its cost. Replay it with the same seed.
     if (progress.pending) launch(progress.pending.power, !!progress.pending.bonus, true)
     else if(journey&&progress.secret&&(progress.secret.result||progress.secret.power!=null))side.resume(game)
@@ -7069,18 +6946,764 @@ if (typeof module !== 'undefined') module.exports = PetView
 <script>
 'use strict'
 
+// Generated by tools/pack-shadows.js from the standing companion atlas.
+const PetShadows=(()=>{
+  const paths=[
+    [39,-127,34,-123,27,-115,23,-109,17,-92,14,-89,5,-87,-20,-93,-37,-93,-48,-90,-53,-85,-55,-76,-56,-64,-51,-45,-43,-28,-36,-20,-35,-14,-37,-13,-53,-14,-62,-12,-68,-8,-70,-6,-65,0,-52,11,-62,17,-68,22,-65,28,-66,31,-70,34,-73,34,-81,29,-86,20,-87,14,-85,3,-78,-14,-80,-25,-83,-31,-90,-37,-101,-38,-109,-35,-119,-25,-124,-17,-128,0,-127,25,-121,39,-112,50,-101,59,-83,67,-84,76,-89,84,-92,92,-90,112,-85,120,-79,124,-59,126,-51,124,-48,122,-29,118,-25,112,-28,104,-28,101,-25,97,-11,99,-8,104,-6,115,-3,120,5,127,11,128,28,128,33,127,39,123,45,124,61,124,67,122,70,118,70,109,63,101,63,98,66,76,79,50,87,31,103,20,112,11,118,3,124,-11,128,-28,128,-36,127,-42,116,-53,108,-67,100,-76,87,-87,71,-109,56,-123,45,-128],
+    [-15,-128,-26,-121,-29,-117,-31,-107,-33,-106,-36,-107,-49,-107,-61,-104,-67,-101,-72,-94,-75,-86,-75,-73,-65,-55,-43,-40,-13,-30,-21,-9,-24,11,-26,13,-33,12,-49,12,-67,21,-77,20,-90,24,-100,32,-104,50,-103,57,-98,65,-94,70,-82,78,-87,93,-87,101,-85,114,-78,124,-69,127,-56,128,-51,127,-44,124,-31,123,-26,121,-22,119,-20,114,-22,106,-20,104,-15,104,-13,104,-11,106,-6,121,-3,125,3,128,23,128,31,126,46,125,54,122,56,114,48,104,51,83,59,70,69,47,85,37,93,29,100,16,104,6,103,-7,100,-14,87,-33,74,-45,61,-51,49,-54,44,-58,39,-83,26,-110,18,-118,8,-125,-3,-128],
+    [40,-125,34,-123,26,-116,15,-97,12,-96,3,-93,-9,-98,-22,-98,-34,-96,-46,-89,-53,-82,-60,-69,-63,-57,-61,-39,-69,-23,-71,-8,-86,-10,-99,-9,-114,-3,-128,8,-128,11,-126,14,-100,29,-108,41,-110,51,-102,55,-85,57,-84,60,-94,75,-99,88,-96,103,-91,112,-86,117,-71,122,-65,126,-55,127,-43,125,-34,126,-12,120,0,126,6,126,12,124,28,126,46,121,52,117,62,119,92,119,105,116,111,109,111,103,107,97,92,92,88,88,85,54,93,23,109,8,122,-11,124,-17,127,-26,128,-42,125,-57,111,-78,95,-90,91,-103,80,-116,71,-123,59,-127,46,-127],
+    [33,-127,30,-123,29,-118,29,-99,31,-89,30,-87,6,-108,-7,-113,-23,-113,-28,-110,-33,-104,-35,-94,-32,-78,-20,-59,-7,-49,-8,-43,-12,-38,-20,-37,-23,-34,-26,-34,-31,-39,-42,-44,-44,-43,-44,-32,-50,-33,-63,-39,-66,-39,-67,-35,-66,-27,-58,-17,-60,-15,-66,-14,-68,-11,-67,-9,-60,-3,-52,2,-52,8,-42,12,-31,23,-34,27,-50,31,-56,37,-57,42,-56,45,-52,48,-47,50,-45,52,-47,55,-63,61,-67,60,-68,50,-65,42,-65,29,-68,15,-76,5,-84,-1,-92,-4,-105,-5,-113,-1,-122,5,-126,13,-126,23,-124,26,-119,30,-103,30,-98,37,-98,60,-93,76,-72,95,-80,106,-82,111,-82,114,-79,119,-74,122,-66,125,-50,124,-44,122,-39,116,-34,115,-26,122,-7,123,1,121,8,111,12,108,14,107,17,109,25,123,30,128,54,128,62,124,81,125,86,124,90,122,92,119,92,114,85,106,84,95,91,84,92,79,92,71,95,63,97,50,113,39,124,21,126,5,124,-3,118,-11,114,-22,107,-30,96,-62,94,-63,86,-63,82,-67,79,-81,74,-97,68,-107,62,-115,49,-127,41,-128],
+    [17,-120,9,-112,-2,-114,-4,-105,-7,-103,-16,-102,-17,-94,-23,-87,-29,-88,-40,-96,-42,-105,-45,-107,-49,-102,-50,-97,-47,-88,-48,-86,-53,-86,-56,-82,-60,-72,-60,-64,-56,-53,-40,-49,-37,-48,-36,-45,-41,-37,-47,-31,-59,-15,-64,-10,-67,-4,-69,1,-69,4,-67,11,-53,23,-55,31,-65,45,-65,47,-59,56,-58,58,-60,61,-69,66,-73,64,-74,58,-70,34,-71,26,-76,9,-80,4,-94,-3,-105,-5,-116,-3,-125,4,-128,12,-127,23,-124,27,-118,29,-110,30,-106,34,-104,39,-106,50,-106,66,-100,77,-90,88,-86,94,-83,97,-72,102,-71,104,-70,113,-68,115,-61,119,-56,119,-42,119,-29,114,-12,115,-4,113,1,110,7,103,12,106,18,115,23,119,34,120,45,120,53,116,58,113,66,114,85,114,90,110,92,107,91,102,83,94,84,85,86,83,88,77,84,61,84,53,90,34,97,28,106,15,109,4,109,-12,114,-18,127,-37,128,-48,127,-53,121,-59,94,-69,91,-72,90,-83,95,-88,96,-97,94,-102,88,-107,77,-111,73,-97,72,-95,66,-95,58,-105,49,-107,42,-117,31,-114,26,-118],
+    [13,-127,9,-124,7,-118,6,-105,9,-97,8,-94,-13,-106,-21,-109,-29,-110,-42,-109,-50,-106,-56,-100,-59,-95,-59,-82,-57,-76,-53,-71,-42,-62,-37,-60,-29,-58,-24,-56,-22,-53,-25,-39,-25,-26,-26,-24,-37,-16,-43,-8,-53,-2,-58,5,-59,13,-56,19,-53,21,-47,22,-44,26,-44,29,-47,34,-50,37,-55,39,-59,37,-65,29,-68,26,-84,21,-89,21,-103,23,-108,26,-112,32,-116,34,-122,47,-123,53,-121,61,-116,73,-105,80,-92,83,-87,91,-82,92,-79,92,-76,93,-76,95,-83,113,-83,121,-80,124,-71,127,-58,127,-48,124,-45,116,-42,113,-39,114,-38,119,-32,124,-24,125,-13,125,-7,121,-3,112,8,107,15,113,18,121,20,124,26,128,47,128,58,126,84,125,89,121,90,116,88,111,82,105,80,98,81,92,89,84,92,76,92,63,89,53,88,42,93,34,105,25,107,29,108,37,111,40,119,41,123,37,122,29,116,19,116,3,123,-10,123,-24,119,-32,111,-40,98,-50,95,-68,92,-74,90,-76,82,-79,74,-81,63,-80,61,-82,54,-103,40,-123,32,-127,26,-128],
+    [43,-119,39,-116,33,-111,28,-98,25,-99,13,-109,0,-111,-15,-110,-23,-107,-26,-104,-23,-96,-20,-91,-5,-80,3,-77,23,-77,27,-76,30,-73,35,-63,35,-61,30,-57,28,-56,8,-67,-12,-67,-20,-72,-33,-75,-48,-76,-60,-74,-76,-68,-93,-58,-109,-43,-120,-25,-126,-10,-128,10,-127,20,-120,35,-111,46,-106,49,-81,55,-79,68,-73,80,-63,89,-58,92,-39,99,-36,109,-30,114,-12,115,0,119,10,121,25,119,30,116,33,112,41,110,43,110,48,114,53,115,76,115,82,111,81,101,82,99,92,91,99,79,107,71,107,61,105,56,100,51,99,45,101,42,118,30,127,18,128,8,127,-5,125,-10,120,-15,117,-23,108,-38,92,-51,89,-61,86,-66,73,-81,63,-86,58,-86,54,-81,51,-68,48,-67,45,-71,40,-81,54,-94,58,-101,59,-109,56,-116,53,-121,46,-120],
+    [45,-96,35,-94,25,-88,6,-73,-1,-62,-22,-61,-32,-60,-51,-53,-66,-42,-75,-34,-85,-21,-88,-13,-93,-5,-100,18,-108,29,-110,36,-116,37,-126,34,-128,36,-128,39,-126,44,-119,55,-109,60,-106,62,-111,73,-112,81,-111,86,-105,92,-95,93,-77,92,-71,89,-56,77,-53,78,-48,84,-43,86,-27,86,-19,83,-17,84,-6,95,-1,97,9,98,22,94,27,90,38,73,43,74,51,85,66,90,79,89,84,87,90,81,92,75,91,62,84,47,82,36,84,21,87,17,114,3,123,-16,127,-26,128,-39,127,-44,124,-55,116,-73,113,-76,95,-90,82,-95,69,-97,56,-98],
+    [-42,-118,-48,-105,-51,-84,-51,-63,-49,-53,-43,-34,-35,-18,-27,-9,-16,-1,2,7,3,11,1,16,10,26,8,28,5,28,-6,26,-16,25,-32,30,-40,36,-42,34,-42,24,-39,8,-42,-8,-46,-18,-58,-32,-71,-40,-84,-43,-95,-42,-99,-39,-94,-34,-94,-29,-100,-22,-113,-12,-123,3,-127,13,-128,34,-125,45,-116,63,-98,77,-90,80,-74,81,-58,79,-57,82,-59,108,-57,113,-54,116,-45,119,-32,118,-29,115,-28,110,-33,103,-33,100,-32,97,-27,94,-23,97,-19,110,-11,114,2,114,8,112,9,108,8,105,3,100,2,95,8,89,10,88,13,88,14,89,17,110,18,113,23,119,31,120,44,120,52,116,63,115,67,113,69,110,69,108,63,100,62,95,67,82,76,70,81,68,88,61,88,53,83,45,84,43,97,38,113,30,124,16,126,11,127,0,123,-8,118,-16,117,-21,123,-34,126,-47,128,-66,127,-84,121,-108,119,-113,113,-119,108,-119,102,-117,83,-97,64,-68,58,-54,55,-55,44,-68,31,-81,-6,-108,-21,-117,-29,-119,-37,-120],
+    [13,-123,-1,-116,-7,-115,-40,-105,-46,-101,-51,-91,-59,-88,-68,-81,-74,-73,-77,-62,-85,-53,-90,-42,-91,-37,-89,-29,-84,-17,-86,-4,-90,-2,-95,-4,-104,-3,-109,-1,-118,5,-126,16,-128,30,-127,41,-123,47,-112,56,-98,60,-95,77,-91,85,-83,93,-77,113,-74,118,-70,122,-62,124,-51,124,-46,121,-40,114,-34,120,-21,122,-12,119,-10,115,-10,107,-7,103,10,103,15,107,23,121,29,125,46,125,51,121,63,123,74,121,77,115,83,91,90,82,94,74,95,63,102,43,100,27,110,20,123,3,128,-12,127,-23,122,-31,125,-45,124,-62,119,-73,111,-81,103,-87,100,-92,93,-100,90,-102,82,-104,74,-113,63,-118,49,-118,35,-124,24,-125],
+    [-5,-128,-9,-124,-9,-121,-8,-105,-31,-110,-43,-111,-47,-109,-47,-104,-44,-98,-29,-86,-41,-79,-57,-65,-62,-60,-72,-45,-77,-29,-79,-19,-78,-1,-71,11,-73,14,-73,22,-77,26,-84,28,-90,34,-90,37,-85,45,-87,49,-89,51,-100,51,-101,57,-98,68,-93,75,-82,86,-80,91,-71,100,-56,109,-41,114,-28,116,-26,119,-27,121,-23,125,-5,128,15,128,31,123,54,125,66,124,74,122,78,119,77,114,74,111,64,106,65,103,72,98,79,87,84,87,87,85,91,78,93,70,90,57,85,45,86,24,84,22,86,17,91,11,98,-1,100,-9,101,-19,100,-27,96,-42,88,-58,80,-68,66,-79,59,-84,46,-90,31,-93,24,-101,19,-111,15,-115],
+    [-9,-116,-13,-110,-14,-105,-13,-94,-6,-81,-1,-76,-1,-75,-4,-75,-17,-80,-39,-92,-41,-89,-39,-81,-27,-57,-13,-41,-4,-36,-2,-33,-4,-31,-31,-45,-55,-49,-71,-48,-81,-45,-92,-40,-100,-34,-100,-32,-84,-32,-79,-30,-73,-25,-70,-20,-69,-9,-75,4,-80,9,-80,12,-79,13,-68,11,-55,14,-48,20,-43,28,-47,29,-52,28,-55,30,-57,38,-60,42,-68,40,-73,41,-76,46,-79,49,-86,43,-89,43,-94,45,-100,40,-108,36,-111,28,-110,27,-105,27,-101,23,-101,-7,-102,-9,-121,7,-128,17,-128,20,-126,22,-120,23,-121,33,-120,44,-114,57,-108,64,-97,74,-81,82,-60,87,-52,87,-50,89,-50,100,-47,110,-44,113,-36,116,-17,116,-9,113,-7,110,-4,110,12,111,17,115,25,117,41,117,46,117,54,111,65,113,81,113,92,110,93,108,92,102,85,94,87,60,83,28,100,22,110,15,119,7,124,-1,127,-9,128,-17,127,-28,116,-47,108,-57,102,-64,86,-73,82,-84,76,-92,65,-101,54,-106,46,-114,41,-116,38,-110,41,-97,48,-86,48,-84,44,-80,33,-90,22,-95,15,-97,7,-102,-4,-116,-7,-117],
+    [-4,-127,-11,-124,-19,-119,-26,-113,-34,-101,-37,-91,-38,-83,-37,-78,-31,-65,-31,-63,-43,-48,-52,-30,-54,-27,-82,-21,-102,-10,-111,-2,-113,5,-113,15,-110,23,-102,31,-92,39,-74,51,-75,56,-87,79,-88,84,-87,91,-77,104,-62,109,-60,111,-58,116,-52,123,-39,127,-19,128,-11,127,-6,124,-4,121,0,111,9,110,16,120,27,125,52,125,57,125,62,122,66,116,67,104,72,102,77,99,83,89,85,76,81,56,82,48,106,10,113,-7,113,-17,107,-26,97,-31,77,-36,57,-37,35,-58,19,-71,4,-79,-1,-80,-5,-83,-9,-91,-9,-98,-4,-106,4,-110,11,-111,16,-109,20,-106,20,-101,16,-98,11,-100,9,-98,8,-93,11,-88,21,-85,27,-85,37,-89,40,-96,41,-103,38,-116,32,-122,19,-127,9,-128]
+  ]
+  function draw(c,id,x,y,size){
+    const p=paths[id]
+    if(!Number.isInteger(id)||!p||!(size>0))return false
+    c.save()
+    c.translate(x,y)
+    const k=.9*size/256
+    c.scale(k,k)
+    c.fillStyle='#000000'
+    c.beginPath()
+    const n=p.length
+    c.moveTo((p[n-2]+p[0])/2,(p[n-1]+p[1])/2)
+    for(let i=0;i<n;i+=2){
+      const j=(i+2)%n
+      c.quadraticCurveTo(p[i],p[i+1],(p[i]+p[j])/2,(p[i+1]+p[j+1])/2)
+    }
+    c.closePath()
+    c.fill()
+    c.restore()
+    return true
+  }
+  return {draw}
+})()
+if(typeof module!=='undefined')module.exports=PetShadows
+
+</script>
+<script>
+'use strict'
+
+// Pet IDs are global, including the seven species met on adventure tables.
+// A preview never changes the equipped form, the leader or the saved skill.
+const Care=(()=>{
+  const T=typeof module==='undefined'?Growth:require('./growth.js')
+  const W=typeof module==='undefined'?Wild:require('./wild.js')
+  const B=typeof module==='undefined'?CompanionBody:require('./companion-body.js')
+  const L=typeof module==='undefined'?Loot:require('./loot.js')
+  const Cards=typeof module==='undefined'?Rewards:require('./rewards.js')
+  const worlds=(typeof module==='undefined'?Levels:require('./levels.js')).list
+  const shadow=(c,id,x,y,size)=>(typeof module==='undefined'?PetShadows:require('./shadows.js')).draw(c,id,x,y,size)
+  const left=[300,1404,321,115],right=[640,1404,321,115]
+  const tab=i=>[296+348*i,346,345,100]
+  const form=i=>[262+208*i,812,164,150]
+  const levels=['一阶','二阶','三阶']
+  const cue=(game,name)=>{if(game.cue)game.cue(name)}
+  const selected=(d,id)=>id>=3&&id<6?2:B.form(d,id)
+  function open(game,id,page='skill'){
+    const {s}=game,d=s.progress
+    if(s.panel!=='gallery'||!Number.isInteger(id)||id<0||id>12)return false
+    s.collection={key:'pet',id}
+    s.albumPose=null
+    s.skillStudy={id,page:T.owned(d,id)&&page==='skill'?'skill':'evolve',
+      preview:selected(d,id),item:-1,trained:false}
+    cue(game,'switch')
+    return true
+  }
+  function dismiss(game){
+    if(!game.s.skillStudy)return false
+    game.s.skillStudy=null
+    game.s.albumPose=null
+    return true
+  }
+  function operation(s){
+    const d=s.progress,v=s.skillStudy,id=v.id
+    const owned=T.owned(d,id),lv=T.skillLevel(d,id),wild=id-6
+    const action=(key,label,price,enabled=true)=>({key,label,price,enabled})
+    const charge=(key,label,price,need)=>action(key,need||(!L.has(d,price)?'材料不足':label),price,!need&&L.has(d,price))
+    if(!owned){
+      if(id<3)return action('close','知道了')
+      if(id<6)return charge('fuse','合成伙伴',T.evolveCost(d,id),T.canFuse(d,id)?'':'伙伴未就绪')
+      const p=W.get(d,wild)
+      if(p.heart<6){
+        const active=s.phase==='ready'&&!d.pending&&W.enabled(d)
+        return action('lure',p.bait?'已放置食物':!W.enabled(d)?'首胜后开启':!active?'本球结束后':'放置'+W.treats[wild],W.adoptCost,active&&!p.bait)
+      }
+      return charge('adopt','收养伙伴',W.adoptCost,W.homeCleared(d,wild)?'':'家乡未通关')
+    }
+    if(v.page==='skill'){
+      if(v.trained||lv===3)return action('close','完成')
+      return charge('upgrade','升至 '+(lv+1)+' 级',T.skillCost(d,id))
+    }
+    if(wild>=0&&W.shiny(d,wild))return action('toggle',W.get(d,wild).alt?'切换原色':'切换异色')
+    const goal=T.goal(d,id)
+    if(!goal)return action('close','完成')
+    return charge('evolve',id<3?'进化到'+levels[T.rank(d,id)]:'进化伙伴',T.evolveCost(d,id),
+      T.xp(d,id)<goal?'历练不足':wild>=0&&!W.get(d,wild).marks?'需要印记':'')
+  }
+  function materials(price){
+    if(!price)return []
+    const ids=[0,1,2].filter(i=>price[i])
+    return ids.map((id,i)=>({id,bounds:[470+(i-(ids.length-1)/2)*226,1197,201,209]}))
+  }
+  function apply(game,key){
+    const s=game.s,d=s.progress,v=s.skillStudy,id=v.id,i=id-6
+    if(key==='close')return dismiss(game)
+    const from=T.rank(d,id)
+    let changed=false
+    switch(key){
+      case 'upgrade':changed=T.upgrade(d,id);break
+      case 'lure':changed=W.lure(s,i);break
+      case 'toggle':changed=W.toggle(d,i);break
+      case 'adopt':changed=W.adopt(d,i);break
+      case 'evolve':changed=T.evolve(d,id);break
+      case 'fuse':changed=T.fuse(d,...T.pairs[id-3]);break
+    }
+    if(!changed)return
+    const at=s.collectionTime||0
+    s.albumPose=null
+    v.item=-1
+    if(key==='upgrade'){
+      v.trained=true;v.at=at
+      s.albumPose={pose:6,at}
+    }else if(key==='toggle'){
+      v.preview=B.form(d,id)
+    }else if(key!=='lure'){
+      dismiss(game)
+      if(i>=0){
+        s.wildId=i
+        s.wildReveal={adopt:key==='adopt',at}
+      }else{
+        s.petReveal={id,from,at}
+      }
+      Cards.scan(s)
+    }
+    game.save()
+    cue(game,key==='lure'?'reward':key==='toggle'?'switch':'evolve')
+  }
+  function tap(game,x,y){
+    const {s}=game,d=s.progress,v=s.skillStudy
+    if(s.panel!=='gallery'||!v)return false
+    const id=v.id,owned=T.owned(d,id)
+    const inside=([cx,cy,w,h])=>Math.abs(x-cx)<=w/2&&Math.abs(y-cy)<=h/2
+    if(inside(left)||inside([805,208,128,128])||!inside([470,825,836,1400]))return dismiss(game)
+    const a=operation(s),item=materials(a.price).find(m=>inside(m.bounds))
+    if(item){
+      v.item=v.item===item.id?-1:item.id
+      cue(game,'switch')
+      return true
+    }
+    const showing=v.item>=0
+    v.item=-1
+    if(inside(right)){
+      if(a.enabled)apply(game,a.key)
+      else if(a.price&&!L.has(d,a.price))v.item=a.price.findIndex((n,i)=>n>d.materials[i])
+    }else if(owned&&(inside(tab(0))||inside(tab(1)))){
+      v.page=inside(tab(0))?'skill':'evolve'
+      v.trained=false
+      v.preview=selected(d,id)
+      s.albumPose=null
+      cue(game,'switch')
+    }else if(owned&&inside([470,562,386,322])){
+      W.nextPose(s)
+      cue(game,'switch')
+    }else if(owned&&v.page==='evolve'&&!showing){
+      const n=[0,1,2].find(i=>inside(form(i)))
+      if(n!=null){
+        v.preview=n;s.albumPose=null
+        cue(game,'switch')
+      }
+    }
+    return true
+  }
+  const cream='#fff6d5',gold='#ffde85',ink='#66280f',tea='#126051',cider='#a94a13',scarlet='#b02a11'
+  const tau=Math.PI*2
+  function wash(c,y,h,...colors){
+    const g=c.createLinearGradient(0,y,0,y+h)
+    colors.forEach((color,i)=>g.addColorStop(i/(colors.length-1),color))
+    return g
+  }
+  function paint(c,fill,edge,w){
+    if(fill){c.fillStyle=fill;c.fill()}
+    if(edge){c.strokeStyle=edge;c.lineWidth=w||3;c.stroke()}
+  }
+  function path(c,points,fill,edge,w){
+    c.beginPath()
+    for(let i=0;i<points.length;i+=2){
+      if(!i)c.moveTo(points[i],points[i+1])
+      else c.lineTo(points[i],points[i+1])
+    }
+    if(fill)c.closePath()
+    paint(c,fill,edge,w)
+  }
+  function box(c,x,y,w,h,r,fill,edge,l){
+    x-=w/2;y-=h/2
+    c.beginPath();c.moveTo(x+r,y)
+    c.arcTo(x+w,y,x+w,y+h,r);c.arcTo(x+w,y+h,x,y+h,r)
+    c.arcTo(x,y+h,x,y,r);c.arcTo(x,y,x+w,y,r)
+    c.closePath();paint(c,fill,edge,l)
+  }
+  function dot(c,x,y,r,fill,edge,w){
+    c.beginPath();c.arc(x,y,r,0,tau);paint(c,fill,edge,w)
+  }
+  function glow(c,x,y,r,color){
+    const g=c.createRadialGradient(x,y,0,x,y,r)
+    g.addColorStop(0,color);g.addColorStop(1,'rgba(255,213,55,0)')
+    dot(c,x,y,r,g)
+  }
+  function glint(c,x,y,r,color){
+    const a=r*.24
+    path(c,[x-r,y,x-a,y-a,x,y-r,x+a,y-a,x+r,y,x+a,y+a,x,y+r,x-a,y+a],color)
+  }
+  function text(c,title,x,y,size,color=ink,width=694){
+    c.font='bold '+size+'px "Microsoft YaHei","PingFang SC",sans-serif'
+    c.textAlign='center';c.textBaseline='middle'
+    c.fillStyle=color;c.fillText(String(title),x,y,width)
+  }
+  function arrow(c,x,y,r,color){
+    path(c,[x-r,y-r,x,y-r,x,y-2*r,x+2*r,y,x,y+2*r,x,y+r,x-r,y+r],color)
+  }
+
+  // Small illustrations share a 132px square and remain crisp at any scale.
+  function timber(c){
+    c.rotate(-.38)
+    for(const [x,y] of [[6,12],[-12,24],[-6,-14]]){
+      c.save();c.translate(x,y)
+      box(c,1,0,104,47,22,wash(c,-23,46,'#fba045','#c36622','#843309'),'#752e08',4)
+      path(c,[-28,-13,4,-11,21,-16],null,'#ffbf63',4)
+      path(c,[-28,11,-6,10,11,6,32,9],null,'#8b390c',4)
+      dot(c,30,0,22,wash(c,-20,40,'#fff2af','#eb9337'),'#84370f',4)
+      dot(c,30,0,13,null,'#bf5d1d',3)
+      dot(c,31,0,5,'#d5741c')
+      path(c,[48,11,40,5],null,'#914411',3)
+      c.restore()
+    }
+    c.save();c.translate(-27,4);c.rotate(.15)
+    box(c,0,0,14,85,6,'#ffcf66','#984414',3)
+    for(let i=-36;i<36;i+=10)path(c,[-5,i,5,i+5],null,'#fff3aa',3)
+    c.restore()
+  }
+  function stardust(c){
+    const edge='#b85b06'
+    const gems=[]
+    for(let i=0;i<10;i++){
+      const a=i*tau/10-Math.PI/2,r=i%2?26:52
+      gems.push(Math.cos(a)*r,-10+Math.sin(a)*r)
+    }
+    for(let j=0;j<3;j++){
+      const x=j===1?0:j===0?28:-28
+      dot(c,x,29,23,wash(c,9,32,'#fff189','#ffb00c'),edge,3)
+    }
+    box(c,0,42,122,24,12,'#ffd348',edge,3)
+    path(c,gems,'#ffce18',edge,7)
+    for(let i=0;i<20;i+=2){
+      const k=(i+2)%20
+      const color=['#ffe97b','#ffc507','#eb8c00','#fff4a4','#ce7009'][i/2%5]
+      path(c,[0,-10,gems[i],gems[i+1],gems[k],gems[k+1]],color)
+    }
+    for(const [x,y,r] of [[-41,35,6],[14,42,4],[0,34,5],[-25,45,4],[42,40,6],[54,12,5],[-57,4,7]]){
+      dot(c,x,y,r,'#fff4a3','#e28208',2)
+    }
+    glint(c,-12,-19,18,'#ffffee')
+    glint(c,43,-43,13,'#fffdf6')
+  }
+  function crystal(c){
+    function shard(x,y,angle,k){
+      c.save()
+      c.translate(x,y);c.rotate(angle);c.scale(k,k)
+      path(c,[0,-62,34,-18,25,35,0,58,-27,35,-34,-18],'#6a35c8','#512383',6)
+      path(c,[0,-62,-34,-18,-9,-8],'#eee5ff')
+      path(c,[0,-62,34,-18,-9,-8],'#bc96ff')
+      path(c,[-34,-18,-9,-8,0,58,-27,34],'#9e6efa')
+      path(c,[-9,-8,34,-18,0,58],wash(c,-14,70,'#845cfc','#48149e'))
+      path(c,[34,-18,25,35,0,58],'#6128c0')
+      path(c,[-32,-17,-9,-8,31,-18],null,'#efe1ff',3)
+      path(c,[-9,-8,0,58],null,'#c69cff',3)
+      c.restore()
+    }
+    shard(35,22,.72,.58);shard(-34,25,-.7,.54)
+    shard(1,-3,.2,.98);glint(c,-10,-16,17,'#ffffff')
+    glint(c,47,-40,14,'#ffffff')
+  }
+  function icon(c,id,x,y,size){
+    c.save();c.translate(x,y);c.scale(size/132,size/132)
+    ;[timber,stardust,crystal][id](c)
+    c.restore()
+  }
+  function button(c,bounds,title,primary,enabled=true){
+    const [x,y,w,h]=bounds
+    const color=primary?'#962a0c':'#134a3f'
+    const fill=primary?wash(c,y-58,h,'#ffc637','#ff8108','#ce3809'):wash(c,y-60,h,'#4cbea1','#1a8874','#116050')
+    box(c,x,y+8,w,h,52,enabled?color:'#ab5f27')
+    box(c,x,y,w,h,52,enabled?fill:'#e1a55e',enabled?cream:'#ffdb8a',5)
+    if(enabled){
+      box(c,x,y-2,w-16,h-16,45,null,primary?'#ffc32c':'#5cc1a3',3)
+      text(c,title,x,y+5,41,color,w-45)
+    }
+    text(c,title,x,y,41,enabled?cream:ink,w-45)
+  }
+  function pageFrame(c,s,owned,t){
+    const d=s.progress,v=s.skillStudy,id=v.id
+    c.fillStyle='rgba(27,9,16,.72)';c.fillRect(0,0,941,1672)
+    box(c,470,839,836,1400,76,'#321018')
+    box(c,470,825,836,1400,76,wash(c,125,1400,'#de7d29','#933711','#7e250d'),gold,7)
+    box(c,470,825,808,1372,66,wash(c,140,200,'#ba511b','#77210a'),'#75310e',3)
+    box(c,470,885,786,1226,54,wash(c,272,1226,'#ffc565','#ffe898','#ffd47a','#f9ac51'),'#ffdc90',5)
+    const name=owned?T.name(d,id):'？？？'
+    const dist=name.length*27+36
+    for(const sign of [-1,1]){
+      glint(c,470+sign*dist,208,17,gold)
+      glint(c,470+sign*(dist+30),196,8,gold)
+    }
+    text(c,name,470,214,55,'#7a2508',480)
+    text(c,name,470,208,55,cream,480)
+    dot(c,805,208,43,'#8d2d0e',gold,4)
+    path(c,[790,193,820,223],null,cream,9)
+    path(c,[790,223,820,193],null,cream,9)
+    const hybrid=id>=3&&id<6
+    if(owned){
+      box(c,470,345,702,95,45,'#c87a31','#ffedaf',3)
+      const labels=['技能升级',hybrid?'合成伙伴':id>=6&&W.get(d,id-6).stage===2?'形态与异色':'形态进化']
+      for(const i of [0,1]){
+        const [x,y]=tab(i),on=(v.page==='skill')===(i===0)
+        if(on){
+          box(c,x,y+2,340,89,43,'#0d4a3d')
+          box(c,x,y-2,340,89,43,wash(c,y-48,90,'#329f83','#136957'),cream,4)
+        }
+        text(c,labels[i],x,y-2,38,cream)
+        if(!on&&(i===0?T.canUpgrade(d,id):T.ready(d,id))){
+          dot(c,x+115,y-6,18,'#d73110',cream,3)
+          text(c,'!',x+115,y-5,29,cream)
+        }
+      }
+    }else{
+      text(c,id<3?'解锁条件':hybrid?'合成伙伴':'收养伙伴',470,345,43,ink)
+    }
+    const burst=owned&&v.page==='skill'&&v.trained&&!d.still?Math.sin(Math.PI*Math.min(1,(t-v.at)/.9)):0
+    glow(c,470,553,299,'#fffce0')
+    for(let i=0;i<12;i++){
+      const a=i*tau/12+t*.27
+      const r=236+64*burst
+      glint(c,470+Math.cos(a)*r,553+Math.sin(a)*r*.58,13+5*Math.cos(t*4+i*5),i%2?cream:'#ffad10')
+    }
+    box(c,470,657,493,54,27,'#cb6b1b','#fee79f',4)
+    box(c,470,644,491,50,25,wash(c,620,50,'#fffaaf','#ffbb4d'),cream,4)
+    for(const x of [258,284,656,682])glint(c,x,660,10,'#fff6c3')
+  }
+  function hero(c,art,s,owned){
+    const d=s.progress,v=s.skillStudy,id=v.id
+    const pair=T.pairs[id-3],stage=v.page==='evolve'?v.preview:selected(d,id)
+    const who=owned&&pair&&stage<2?pair[stage]:id
+    const row=pair?B.form(d,who):stage
+    if(T.owned(d,who)){
+      // Keep the same ground line and leave headroom for a jump between the tabs and plinth.
+      const size=s.albumPose&&s.albumPose.pose===3&&!d.still?268:296
+      W.preview(c,art,s,who,row,470,661-B.foot*size,size)
+    }else{
+      shadow(c,who,470,531,296)
+      box(c,470,692,171,50,23,'#913710',cream,3)
+      text(c,'未解锁',470,692,31,cream)
+    }
+  }
+  function details(c){
+    box(c,470,1025,738,600,42,'#d98437')
+    box(c,470,1019,738,600,42,wash(c,719,600,'#fffae1','#fff0c8','#ffe0a2'),cream,5)
+  }
+  function compare(c,label,y,value,next){
+    box(c,470,y,644,63,26,'#f6d79a')
+    text(c,label,301,y,32,ink,280)
+    if(next!=null){
+      text(c,value,529,y,37,cider,94)
+      arrow(c,611,y,10,'#ce7b21')
+      text(c,next,706,y,42,tea,122)
+    }else text(c,value,657,y,42,tea,182)
+  }
+  function skills(c,s){
+    const d=s.progress,v=s.skillStudy,id=v.id,lv=T.skillLevel(d,id)
+    const up=lv<3&&!v.trained
+    const now=T.assist(d,id).energy
+    text(c,L.castNames[id],363,779,45,tea)
+    box(c,608,778,200,54,26,tea)
+    text(c,up?lv+' 级 → '+(lv+1)+' 级':lv+' 级',608,778,30,cream,170)
+    text(c,'主线每球第 3 次有效碰撞 · '+L.traitText(id),470,839,31,ink,672)
+    compare(c,'本球能量',906,'+'+L.skillPower(lv),up?'+'+L.skillPower(lv+1):null)
+    compare(c,'三色助攻初始能量',978,now,up?now+3:null)
+    if(!up){
+      glow(c,470,1144,147,'#fff397')
+      for(const dx of [-1,1])glint(c,470+dx*165,1135,17,'#fca516')
+      text(c,v.trained?'升级成功':'已达满级',470,1136,50,tea)
+      const receipt=lv<3?'下一球生效，点「技能升级」查看下一级':'从下一颗弹珠开始生效'
+      text(c,v.trained?receipt:'点亮三色鼓，下一球额外获得助攻',470,1217,33,ink)
+    }
+  }
+  function info(c,title,line){
+    text(c,title,470,1143,43,tea,633)
+    text(c,line,470,1224,32,ink,647)
+  }
+  function meter(c,title,x,y,value,total,width=630){
+    const amount=Math.min(1,value/total)
+    box(c,x,y,width,58,28,'#bd7734')
+    const len=Math.round((width-8)*amount)
+    if(len>1)box(c,x-(width-8-len)/2,y,len,50,Math.min(24,len/2),
+      wash(c,y-25,50,'#65c9a5','#228770','#197059'))
+    text(c,title+'   '+value+' / '+total,x,y+3,31,'#854626',width-25)
+    text(c,title+'   '+value+' / '+total,x,y,31,cream,width-25)
+  }
+  function unlock(c,d,id){
+    const stage=T.unlockStages[id]
+    text(c,'闯关结识新伙伴',470,809,45,tea)
+    text(c,'通过第 '+stage+' 关，伙伴将加入树屋',470,892,34)
+    meter(c,'已通关',470,976,d.stage-1,stage)
+    info(c,'第 '+stage+' 关 · '+worlds[stage-1].name,'击败'+worlds[stage-1].boss+'后即可设为领队')
+  }
+  function adopt(c,d,i){
+    const p=W.get(d,i),ready=W.homeCleared(d,i)
+    text(c,worlds[i].name+'  ·  '+(ready?'已通关':'需先通关'),470,774,40,ready?tea:cider)
+    meter(c,'好感度',470,848,p.heart,6)
+    if(p.heart<6){
+      text(c,'本关碰钉两次 +1，'+W.tricks[i]+' +2',470,922,32,ink,664)
+      text(c,(p.bait?'已放置':'放置')+W.treats[i]+'，下次获得好感时额外 +1',470,981,31,tea)
+    }else{
+      text(c,ready?'好感已满，备齐材料就能带它回家':'击败'+worlds[i].boss+'后可收养',470,941,34,tea)
+    }
+  }
+  function route(c,art,d,v,owned){
+    const id=v.id,pair=T.pairs[id-3],i=id-6,rank=T.rank(d,id),n=v.preview
+    for(let k=0;k<3;k++){
+      const [x,y]=form(k)
+      const who=pair&&k<2?pair[k]:id
+      const row=pair?B.form(d,who):k,on=k===n
+      dot(c,x,y,66,on?'#ffcf69':'#f2cf93',on?'#15816b':'#cc8840',on?7:3)
+      dot(c,x,y,56,'#fff3ca')
+      if(T.owned(d,who))B.draw(c,art,who,row,0,x,y-4,112)
+      else shadow(c,who,x,y-4,112)
+      if(k>0){
+        if(pair)text(c,k===1?'+':'=',x-104,y,45,cider)
+        else arrow(c,x-106,y,10,cider)
+      }
+    }
+    if(pair){
+      const parents=pair.map(who=>T.owned(d,who)?T.name(d,who)+' '+levels[T.rank(d,who)-1]:'？？？ 未解锁')
+      text(c,parents.join('   ·   '),470,917,34,tea)
+      text(c,owned?'领队经验优先给经验较少的伙伴':'双方均达到二阶后可合成，原伙伴会保留',470,979,32)
+      if(owned)info(c,'继承双方的三色助攻',T.skill(d,id))
+    }else if(i<0){
+      const preview={...d,petStages:{...d.petStages,[id]:n+1}}
+      text(c,levels[n]+(n===rank-1?'':'预览')+'   ·   三色助攻  '+T.skill(preview,id),470,921,34,tea)
+      if(rank<3)meter(c,'带队发球',470,986,Math.min(T.xp(d,id),T.goal(d,id)),T.goal(d,id))
+      else{
+        text(c,'已达三阶',470,988,37,tea)
+        info(c,'合成伙伴同步继承','与另一只达到二阶的伙伴合成，可获得双重助攻')
+      }
+    }else{
+      const p=W.get(d,i),skill=W.effect(d,i,n===0?1:2)
+      const label=n===2?'异色':n===1?'进化':'初始'
+      text(c,label+(n===B.form(d,id)?'':'预览')+' · '+skill.skill,470,920,30,tea,669)
+      const mission=worlds[i].name+'带队'+W.tricks[i]
+      if(rank===1){
+        text(c,'带队发球 '+p.xp+'/5  ·  '+mission+' '+p.marks+'/1',470,981,31,ink,669)
+      }else if(W.shiny(d,i)){
+        text(c,'异色已解锁',470,984,33,tea)
+        info(c,p.alt?'当前使用异色':'当前使用原色','切换外观不会改变技能')
+      }else{
+        meter(c,'异色印记',470,988,p.marks,3)
+        info(c,mission,markHint(p))
+      }
+    }
+  }
+  const markHint=p=>p.miss===2?'下一次在家乡带队必得印记':'家乡带队连续三次未触发也可得印记'
+  function tiles(c,d,v,a){
+    const price=a.price
+    const title=v.page==='skill'?'升级消耗':v.id>=6&&!T.owned(d,v.id)?'收养消耗':T.pairs[v.id-3]?'合成消耗':'进化消耗'
+    const list=materials(price)
+    if(v.item<0){
+      text(c,title,257,1057,34,ink)
+      text(c,'持有 / 所需  ·  点图标看来源',589,1057,28,cider,399)
+    }
+    for(const {id,bounds:[x,y]} of list){
+      const have=d.materials[id],short=have<price[id]
+      const line=short?'#d54a1d':['#c77532','#dd8c13','#9c64e4'][id]
+      const bg=[['#ffc668','#f69739'],['#ffde61','#ee9412'],['#c5adff','#8670dd']][id]
+      const active=v.item===id
+      box(c,x,y+4,194,201,35,'#cf8243')
+      box(c,x,y-1,194,201,35,wash(c,y-100,150,...bg),active?tea:line,active?7:4)
+      box(c,x,y-4,181,186,29,null,'#fff0c8',3)
+      glow(c,x,y-26,76,'#fff8cf')
+      icon(c,id,x,y-27,124)
+      glint(c,x-67,y-66,10,cream)
+      box(c,x,y+60,173,59,28,short?scarlet:'#643018',cream,2)
+      text(c,have+' / '+price[id],x,y+60,33,short?'#fff5dd':cream,155)
+    }
+    if(v.item>=0){
+      const item=list.find(i=>i.id===v.item)
+      if(!item)return
+      const {id,bounds:[x]}=item,have=d.materials[id],missing=price[id]-have
+      const left=missing>0?'还差 '+missing+' 份':'材料充足'
+      box(c,470,906,682,311,38,'#6c3313')
+      box(c,470,900,682,311,38,wash(c,747,307,'#803718','#492017'),gold,5)
+      path(c,[x-23,1054,x,1081,x+23,1054],'#492017',gold,4)
+      glow(c,260,902,127,'#ffb733')
+      icon(c,id,260,901,176)
+      text(c,L.names[id],555,804,48,cream)
+      text(c,'持有 '+have+'  ·  '+title+' '+price[id],555,870,32,cream,397)
+      text(c,left,555,926,36,missing>0?'#ffb294':'#abf5cc',412)
+      const where=['第 1、3 关','第 2、4 关','第 6、8 关'][id]
+      text(c,'通关可得，'+where+'多掉 2 份',555,994,31,gold,450)
+      dot(c,757,802,33,'#612308',gold)
+      path(c,[746,791,768,813],null,cream,6)
+      path(c,[768,791,746,813],null,cream,6)
+    }
+  }
+  function draw(c,art,s){
+    const v=s.skillStudy
+    if(!v||s.panel!=='gallery')return
+    const d=s.progress,id=v.id,owned=T.owned(d,id),a=operation(s)
+    c.save()
+    c.lineJoin='round';c.lineCap='round'
+    pageFrame(c,s,owned,d.still?0:s.collectionTime||0)
+    hero(c,art,s,owned)
+    details(c)
+    if(v.item<0){
+      if(!owned&&id<3)unlock(c,d,id)
+      else if(!owned&&id>=6)adopt(c,d,id-6)
+      else if(v.page==='skill')skills(c,s)
+      else route(c,art,d,v,owned)
+    }
+    if(a.price)tiles(c,d,v,a)
+    button(c,left,'返回图鉴',false)
+    button(c,right,a.label,true,a.enabled)
+    c.restore()
+  }
+  return {open,tap,dismiss,draw,icon}
+})()
+if(typeof module!=='undefined')module.exports=Care
+
+</script>
+<script>
+'use strict'
+
+// All roster coordinates are logical canvas units. A press becomes a
+// selection only on release, after ruling out a scroll gesture.
+const PetRoster=(()=>{
+  const Wilds=typeof module==='undefined'?Wild:require('./wild.js')
+  const Pets=typeof module==='undefined'?Growth:require('./growth.js')
+  const Body=typeof module==='undefined'?CompanionBody:require('./companion-body.js')
+  const Shadows=typeof module==='undefined'?PetShadows:require('./shadows.js')
+  const Training=typeof module==='undefined'?Care:require('./care.js')
+  const LootRules=typeof module==='undefined'?Loot:require('./loot.js')
+  const names=Pets.names.concat(Wilds.names)
+  const top=831,pitch=205,bottom=top+pitch*3,limit=pitch*(Math.ceil(names.length/3)-3)
+  const clamp=y=>Math.max(0,Math.min(y,limit))
+  const offset=s=>clamp(s.petOffset||0)
+  const center=(s,id)=>[221+239*(id%3),top+pitch*(.5+Math.floor(id/3))-offset(s)]
+  const inList=(x,y)=>x>=90&&x<=850&&y>=top&&y<bottom
+  const active=s=>s.panel==='gallery'&&s.collection&&s.collection.key==='pet'&&
+    !s.skillStudy&&!s.wildReveal&&!s.petReveal
+  const milestone=(d,i)=>Pets.ready(d,i)||(i>=6&&Wilds.available(d,i-6))
+  const note=(d,i)=>milestone(d,i)||Pets.canUpgrade(d,i)
+  const badge=d=>names.some((_,i)=>note(d,i))
+  function cancel(s){
+    s.petDrag=null
+    s.petSpeed=0
+  }
+  function select(s,id){
+    s.collection={key:'pet',id}
+    s.albumPose=null
+    const row=Math.floor(id/3)
+    // Keep the selected tile entirely in view even if a clipped row was tapped.
+    s.petOffset=clamp(Math.max((row-2)*pitch,Math.min(row*pitch,offset(s))))
+  }
+  function open(game,id=game.s.progress.pet){
+    if(!Number.isInteger(id)||!names[id])return false
+    const s=game.s
+    cancel(s)
+    if(['town','home'].includes(s.panel))s.townBack=s.panel
+    s.panel='gallery'
+    s.skillStudy=s.petReveal=s.wildReveal=null
+    s.petOffset=clamp((Math.floor(id/3)-1)*pitch)
+    select(s,id)
+    return true
+  }
+  function hit(s,x,y){
+    if(!inList(x,y))return -1
+    return names.findIndex((_,i)=>{
+      const [cx,cy]=center(s,i)
+      return Math.abs(x-cx)<=114&&Math.abs(y-cy)<=99
+    })
+  }
+  function down(s,x,y){
+    if(!active(s))return false
+    cancel(s)
+    if(!inList(x,y))return false
+    s.petDrag={x,y,start:offset(s),last:y,time:s.collectionTime||0,moved:false}
+    return true
+  }
+  function move(s,x,y){
+    const g=s.petDrag
+    if(!g||!active(s)||!Number.isFinite(x)||!Number.isFinite(y))return
+    if(Math.hypot(x-g.x,y-g.y)>15)g.moved=true
+    if(!g.moved||y===g.last)return
+    const time=s.collectionTime||0
+    const velocity=(g.last-y)/Math.max(.018,time-g.time)
+    s.petSpeed=Math.max(-2300,Math.min(2300,.4*s.petSpeed+.6*velocity))
+    s.petOffset=clamp(g.start+g.y-y)
+    g.time=time;g.last=y
+  }
+  function up(game,x,y){
+    const s=game.s,g=s.petDrag
+    if(!g)return false
+    move(s,x,y)
+    s.petDrag=null
+    if(!active(s))return false
+    if(g.moved){
+      if(s.progress.still||(s.collectionTime||0)-g.time>.09)s.petSpeed=0
+    }else{
+      const i=hit(s,g.x,g.y)
+      if(i>=0){
+        select(s,i)
+        if(game.cue)game.cue('switch')
+      }
+    }
+    return true
+  }
+  function scroll(s,dy){
+    if(!active(s)||!Number.isFinite(dy))return false
+    cancel(s)
+    s.petOffset=clamp(offset(s)+dy)
+    return true
+  }
+  function update(s,dt){
+    if(!s.petSpeed||s.petDrag)return
+    if(!active(s)||s.progress.still){cancel(s);return}
+    const f=Math.exp(-10*dt)
+    s.petOffset=clamp(offset(s)+s.petSpeed*(1-f)/10)
+    s.petSpeed*=f
+    if(!s.petOffset||s.petOffset===limit||Math.abs(s.petSpeed)<6)s.petSpeed=0
+  }
+  function tap(game,x,y){
+    const {s}=game,d=s.progress,id=s.collection.id,owned=Pets.owned(d,id)
+    const inBox=(cx,cy,w,h)=>Math.abs(x-cx)<=w/2&&Math.abs(y-cy)<=h/2
+    cancel(s)
+    const i=hit(s,x,y)
+    if(i>=0)select(s,i)
+    else if(inBox(254,588,275,331)&&owned)Wilds.nextPose(s)
+    else if(owned&&inBox(607,709,409,91)){
+      if(id!==d.pet){d.pet=id;game.save()}
+    }else if(inBox(607,owned?605:632,418,owned?100:125)){
+      Training.open(game,id)
+    }
+  }
+  function draw(c,art,s,ui){
+    const {box,text,wash,dot,stroke,halo,star,picture}=ui
+    const d=s.progress,id=s.collection.id,owned=Pets.owned(d,id),rank=Pets.rank(d,id)
+    const ink='#65290e',leaf='#115748',cream='#fff9dd',gold='#ffe493'
+    function action(y,title,green,alert=false){
+      const base=green?'#0a503f':'#9b350c'
+      const colors=green?['#3db291','#178167','#126250']:['#ffab29','#ee6c08','#c93f05']
+      box(607,y+6,406,83,39,base)
+      box(607,y,406,83,39,wash(y-42,83,...colors),cream,4)
+      text(title,603,y+3,36,base,335)
+      text(title,603,y,36,cream,335)
+      if(alert){
+        dot(796,y-32,19,'#de3508',cream,3)
+        text('!',796,y-32,28,cream)
+      }
+    }
+    // A single illustrated stage stays fixed above the moving shelves.
+    box(470,593,735,339,43,wash(423,339,'#ffe7a0','#ffcf74','#e89943'),'#cf7125',4)
+    box(470,593,721,324,37,wash(431,324,'#fff1c2','#ffdf8e','#ffd273'),cream,3)
+    halo(255,567,158)
+    for(const [x,y,r] of [[143,532,12],[354,487,16],[368,644,11],[166,471,7],[151,641,8]])star(x,y,r,cream)
+    if(owned){
+      const form=Body.form(d,id)
+      if(!Wilds.preview(c,art,s,id,form,252,565,243)){
+        if(id>=6)Wilds.sprite(c,art,d,id-6,252,565,234)
+        else picture('pet',id,252,565,230,true,rank)
+      }
+      const tag=id>=3&&id<6?'合成':id>=6&&Wilds.get(d,id-6).alt?'异色':['一阶','二阶','三阶'][rank-1]
+      text(Pets.name(d,id),552,474,46,ink,282)
+      box(756,474,100,48,23,leaf)
+      text(tag,756,475,27,cream)
+      text(LootRules.castNames[id]+'  Lv.'+Pets.skillLevel(d,id)+'  ·  能量 +'+LootRules.skillGain(d,id),607,532,31,'#85421a',400)
+      action(605,'技能升级与进化  ›',true,note(d,id))
+      if(d.pet===id){
+        stroke([[465,707],[476,718],[497,695]],leaf,7)
+        text('当前领队',621,708,37,leaf)
+      }else action(704,'设为领队',false)
+    }else{
+      Shadows.draw(c,id,254,593,240)
+      text('？？？',607,492,51,ink)
+      text('暂未解锁',607,555,34,'#98501e')
+      action(635,'查看获取方式  ›',true,note(d,id))
+    }
+    const count=names.filter((_,i)=>Pets.owned(d,i)).length
+    text('宠物  '+count+' / '+names.length,218,800,33,ink)
+    text('上下滑动',719,800,29,'#834415')
+    for(const sign of [-1,1])stroke([[793,800+sign*7],[803,800+sign*17],[813,800+sign*7]],ink,4)
+    c.save()
+    c.beginPath();c.rect(93,top,753,bottom-top);c.clip()
+    for(let i=0;i<names.length;i++){
+      const [x,y]=center(s,i)
+      if(y+102<top||y-102>bottom)continue
+      const unlocked=Pets.owned(d,i),selected=i===id
+      box(x,y+5,219,183,29,'#c67631')
+      box(x,y,219,184,29,selected?'#ffb72f':unlocked?'#fff3c9':'#f0c284',selected?'#a93b09':'#d6873b',selected?6:3)
+      if(selected)box(x,y,206,170,23,wash(y-85,170,'#fffcd5','#ffb933'),cream,4)
+      if(unlocked){
+        if(!Body.draw(c,art,i,Body.form(d,i),0,x,y-22,136)){
+          if(i>=6)Wilds.sprite(c,art,d,i-6,x,y-20,128)
+          else picture('pet',i,x,y-22,127,false,Pets.rank(d,i))
+        }
+        text(Pets.name(d,i),x,y+61,31,ink,196)
+        if(i===d.pet){
+          dot(x+82,y-64,21,leaf,cream,3)
+          stroke([[x+72,y-64],[x+79,y-56],[x+93,y-72]],cream,5)
+        }
+      }else{
+        Shadows.draw(c,i,x,y-23,125)
+        text('？？？',x,y+61,30,ink)
+      }
+      if(milestone(d,i)){
+        dot(x-82,y-65,19,'#d5370b',cream,3)
+        text('!',x-82,y-64,27,cream)
+      }else if(unlocked&&Pets.canUpgrade(d,i)){
+        stroke([[x-92,y-58],[x-80,y-70],[x-68,y-58]],leaf,6)
+        stroke([[x-80,y-68],[x-80,y-47]],leaf,6)
+      }
+    }
+    c.restore()
+    const h=bottom-top,thumb=h*h/(h+limit)
+    box(830,top+h/2,11,h,5,'#cc823c')
+    box(830,top+thumb/2+offset(s)*(h-thumb)/limit,15,thumb,7,'#87380f',gold,2)
+    for(let i=0;i<3;i++)dot(470+(i-1)*28,1472,7,i===Math.round(offset(s)/pitch)?'#84320d':'#d68636')
+  }
+  return {names,open,draw,down,move,up,tap,cancel,scroll,update,badge,pitch}
+})()
+if(typeof module!=='undefined')module.exports=PetRoster
+
+</script>
+<script>
+'use strict'
+
 const Collection = (() => {
   const GrowthRules = typeof module==='undefined' ? Growth : require('./growth.js')
   const Wildlife = typeof module==='undefined' ? Wild : require('./wild.js')
   const Body = typeof module==='undefined' ? CompanionBody : require('./companion-body.js')
   const Cards = typeof module==='undefined' ? Rewards : require('./rewards.js')
-  const LootRules = typeof module==='undefined' ? Loot : require('./loot.js')
+  const CareView=typeof module==='undefined'?Care:require('./care.js')
+  const Roster=typeof module==='undefined'?PetRoster:require('./roster.js')
   const keys = ['skin','pet','card']
   const tabs = ['弹珠','宠物','积分卡']
-  const talents = GrowthRules.names.map((_,i)=>GrowthRules.skill({},i))
   const names = {
     skin: ['晴空缎带','蜂蜜橡果','幸运三叶草','樱花糖','琥珀火焰','紫月','碧海浪花','粉珠海星','黑曜金雷'],
-    pet: GrowthRules.names,
+    pet: Roster.names,
     card: Cards.names
   }
   const designs=keys.reduce((sum,key)=>sum+names[key].length,0)
@@ -7101,24 +7724,22 @@ const Collection = (() => {
     return {key,id}
   }
   function tile(key,i) {
-    if (key==='pet') return [222+248*(i%3),i<3 ? 946 : 1153,224,185]
     return [222+248*(i%3),845+180*Math.floor(i/3),224,162]
   }
   const action=[470,1408,540,116]
-  const tab=(i,expanded)=>expanded ?
-    [179+195*(i===2 ? 3 : i===3 ? 2 : i),365,195,106] : [222+i*248,365,242,106]
-  const form=i=>[284+186*i,762,147,145]
+  const tab=i=>[222+i*248,365,242,106]
   const left=[300,1408,318,114], right=[640,1408,318,114]
-  const petSkill=[594,628,411,83]
   function dismiss(game) {
     const s=game.s
-    if (s.panel==='wild') return Wildlife.dismiss(game)
+    Roster.cancel(s)
     if (s.panel==='award') { Cards.tap(game,470,1408); return }
-    if(s.skillStudy){s.skillStudy=null;s.albumPose=null;return}
+    if(s.skillStudy)return CareView.dismiss(game)
+    if(s.wildReveal){s.wildReveal=null;s.albumPose=null;return}
     s.albumPose=null
     if (s.petReveal) {
+      const fused=s.petReveal.id>=3&&s.petReveal.id<6
       s.petReveal=null
-      if (Cards.open(s)) {
+      if (fused&&Cards.fusion(s)) {
         s.afterAward='gallery'
         game.save()
       }
@@ -7128,41 +7749,13 @@ const Collection = (() => {
     if (s.progress.still || s.petReveal.skip) return 1
     return Math.min(1,Math.max(0,((s.collectionTime||0)-s.petReveal.at)/1.12))
   }
-  function petTap(game,inside,id) {
-    const {s}=game, d=s.progress
-    const pair=GrowthRules.pairs[id-3]
-    const owned=GrowthRules.owned(d,id)
-    const selectedPet=names.pet.findIndex((_,i)=>inside(tile('pet',i)))
-    const i=[0,1,2].findIndex(n=>inside(form(n)))
-    if (inside(petSkill)) Wildlife.openStudy(game,id)
-    else if (inside([237,555,272,260])) Wildlife.nextPose(s)
-    else if (selectedPet>=0) {
-      s.collection={key:'pet',id:selectedPet}
-      s.albumPose=null
-    } else if (i>=0) {
-      if (!pair) s.collection={key:'pet',id,preview:i+1}
-      else s.collection={key:'pet',id:i===2 ? id : pair[i]}
-    } else if (owned && inside(pair ? action : left) && d.pet!==id) {
-      d.pet=id
-      game.save()
-    } else if (inside(pair ? action : right) && GrowthRules.ready(d,id)) {
-      const from=GrowthRules.rank(d,id)
-      const changed=pair ? GrowthRules.fuse(d,...pair) : GrowthRules.evolve(d,id)
-      if (!changed) return
-      s.collection={key:'pet',id}
-      s.albumPose=null
-      s.petReveal={id,from,at:s.collectionTime||0}
-      Cards.scan(s)
-      game.save()
-    }
-  }
   function tap(game,x,y) {
     const {s}=game, d=s.progress
     const inside=([cx,cy,w,h])=>Math.abs(x-cx)<=w/2 && Math.abs(y-cy)<=h/2
-    if (s.panel==='wild') return Wildlife.tap(game,x,y)
     if (s.panel==='award') { Cards.tap(game,x,y); return true }
     if (s.panel!=='gallery') return false
-    if(s.skillStudy)return Wildlife.studyTap(game,x,y)
+    if(s.skillStudy)return CareView.tap(game,x,y)
+    if(s.wildReveal)return Wildlife.tapReveal(game,x,y)
     if (s.petReveal) {
       if (revealProgress(s)<1) s.petReveal.skip=true
       else if (inside([470,735,606,606])) Wildlife.nextPose(s)
@@ -7180,14 +7773,16 @@ const Collection = (() => {
       return true
     }
     const {key,id}=selected(s)
-    const expanded=Wildlife.enabled(d)
-    const category=keys.find((_,i)=>inside(tab(i,expanded)))
+    const category=keys.find((_,i)=>inside(tab(i)))
     if (category) {
-      s.collection={key:category,id:category==='pet' && d.pet>=6 ? 0 : d[category] || 0}
-      s.albumPose=null
-    } else if (expanded && inside(tab(3,true))) Wildlife.open(game)
-    else if (key==='card') Cards.tap(game,x,y)
-    else if (key==='pet') petTap(game,inside,id)
+      if(category!==key){
+        Roster.cancel(s)
+        if(category==='pet')Roster.open(game)
+        else s.collection={key:category,id:d[category]||0}
+        s.albumPose=null
+      }
+    }else if (key==='card') Cards.tap(game,x,y)
+    else if (key==='pet') Roster.tap(game,x,y)
     else if (inside(action)) {
       if (unlocked(d,key,id) && id!==(d[key] || 0)) {
         d[key]=id
@@ -7326,28 +7921,17 @@ const Collection = (() => {
     function thumbnail(d,key,i,chosen) {
       const [x,y,w,h]=tile(key,i)
       const owned=unlocked(d,key,i)
-      const pet=key==='pet'
-      const ready=pet && GrowthRules.ready(d,i)
+
       box(x,y+5,w,h,30,'#c0732f')
       box(x,y,w,h,30,chosen ? '#ffb735' : owned ? '#fff3ca' : '#f1c58a',
         chosen ? '#ae400b' : '#dc9040',chosen ? 7 : 3)
       if (chosen) box(x,y,w-15,h-15,23,wash(y-h/2,h,'#fff7b9','#ffbd48'),cream,4)
       c.save()
       if (!owned && !chosen) c.globalAlpha=.78
-      if (pet) {
-        picture('pet',i,x,y-22,128,false,GrowthRules.rank(d,i))
-        text(names.pet[i],x,y+56,31)
-      } else picture(key,i,x,y,h-14)
+      picture(key,i,x,y,h-14)
       c.restore()
-      const bx=x+w/2-25, by=pet?y-h/2+25:y+h/2-25
-      if (ready) {
-        const tx=x-w/2+25
-        dot(tx,by,23,'#cf4308',cream)
-        if (!owned) stroke([[tx-10,by],[tx+10,by]],cream,6)
-        else stroke([[tx-11,by],[tx,by-11],[tx+11,by]],cream,5)
-        stroke([[tx,by-10],[tx,by+10]],cream,5)
-      }
-      if (!owned && !ready) {
+      const bx=x+w/2-25,by=y+h/2-25
+      if (!owned) {
         dot(bx,by,23,'#894016','#ffefb8')
         box(bx,by-5,14,18,7,'#894016',cream,4)
         box(bx,by+5,23,16,4,cream)
@@ -7358,23 +7942,16 @@ const Collection = (() => {
     }
     function gallery(s) {
       const d=s.progress, {key,id}=selected(s)
-      const expanded=Wildlife.enabled(d)
-      const wild=expanded ? Wildlife.names : []
       const count=keys.reduce((sum,k)=>sum+names[k].filter((_,i)=>unlocked(d,k,i)).length,0)
-        +wild.filter((_,i)=>Wildlife.owned(d,i)).length
-      frame('传说图鉴','收集 '+count+' / '+(designs+wild.length)+'    ·    总积分 '+d.score+'    ·    击败首领 '+d.wins+' 次',true)
+      frame('传说图鉴','收集 '+count+' / '+designs+'    ·    总积分 '+d.score+'    ·    击败首领 '+d.wins+' 次',true)
       keys.forEach((k,i)=>{
-        const [x,y,w,h]=tab(i,expanded)
+        const [x,y,w,h]=tab(i)
         if (key===k) box(x,y,w,h-8,33,wash(y-49,98,'#fc9c27','#cf410b'),'#a93b0e',4)
         text(tabs[i],x,y+1,43,key===k?cream:ink)
       })
-      if (expanded) {
-        const [x,y]=tab(3,true)
-        text('野生',x,y+1,43,'#116253')
-        if (wild.some((_,i)=>Wildlife.ready(d,i)||Wildlife.available(d,i))) dot(x+59,y-22,12,'#df390b',cream)
-      }
+      if(key!=='pet'&&Roster.badge(d))dot(533,343,11,'#df390b',cream)
       if (key==='card') { drawCards(s); return }
-      if (key==='pet') { petPage(s,id); return }
+      if (key==='pet') { Roster.draw(c,art,s,{box,text,wash,dot,stroke,halo,star,picture});return }
       halo(246,589,160)
       picture('skin',id,246,589,242)
       star(144,509,21,'#fffaf0')
@@ -7394,68 +7971,6 @@ const Collection = (() => {
     }
     const drawCards=Cards.create(c,art,{frame,button,box,text,halo,star,wash,stroke,dot})
     const stages=['一阶','二阶','三阶']
-    function petPage(s,id) {
-      const d=s.progress, pair=GrowthRules.pairs[id-3]
-      const rank=GrowthRules.rank(d,id), owned=GrowthRules.owned(d,id)
-      const ready=GrowthRules.ready(d,id), current=d.pet===id
-      const level=pair ? rank : s.collection.preview || rank
-      const stage=level===rank ? d : {...d,petStages:{...d.petStages,[id]:level}}
-      const skills=GrowthRules.skill(stage,id).split('、')
-      const preview=level!==rank
-      halo(237,539,136)
-      if (!Wildlife.preview(c,art,s,id,pair?0:level-1,237,539,217)) {
-        const bob=d.still?0:Math.sin((s.collectionTime||0)*2.8)*4
-        picture('pet',id,237,548+bob,233,true,level)
-      }
-      star(139,470,18,cream)
-      star(337,611,16,cream)
-      text(names.pet[id],591,452,45,ink,410)
-      const type=preview?'预览  ':pair?'合成伙伴  ':''
-      text(type+stages[level-1]+'   ·   三鼓助攻',591,501,30,'#934417')
-      text(skills.join(' · ').replace('开场中央洞至少 ','中央洞 ').replace('碰钉能量 ','碰钉 '),591,551,33,ink,476)
-      if(owned)Wildlife.skillButton(c,d,id,petSkill)
-      else text('解锁后学习「'+LootRules.castNames[id]+'」',591,620,32,'#116253',440)
-
-      // The same strip previews stages, or shows the two parents of a hybrid.
-      for (let i=0;i<3;i++) {
-        const [x,y]=form(i)
-        const pet=pair && i<2 ? pair[i] : id
-        const chosen=pair ? i===2 : i===level-1
-        if (i>0) {
-          const mid=x-93
-          if (pair && i===1) {
-            stroke([[mid-13,y],[mid+13,y]],ink,6)
-            stroke([[mid,y-13],[mid,y+13]],ink,6)
-          } else stroke([[mid-7,y-14],[mid+7,y],[mid-7,y+14]],ink,6)
-        }
-        dot(x,y,66,chosen?'#fff9d3':'#f6ba69',chosen?'#ad430e':'#d98936',chosen?6:3)
-        picture('pet',pet,x,y,115,false,pair ? GrowthRules.rank(d,pet) : i+1)
-      }
-      names.pet.forEach((_,i)=>thumbnail(d,'pet',i,id===i))
-      let instruction,detail=LootRules.bag(d)
-      const price=GrowthRules.evolveCost(d,id)
-      const need=price&&!LootRules.has(d,price)
-      if (pair) {
-        instruction=owned && rank===3 ? '两位伙伴已达三阶，双技能均已满阶' :
-          owned ? '每次培养经验较少的一方，技能随双方进化' :
-          pair.map(i=>names.pet[i]+(GrowthRules.owned(d,i)?stages[GrowthRules.rank(d,i)-1]:'未解锁')).join(' · ')+'  ·  双方二阶可合成'
-        if(!owned)detail='合成保留双方  ·  '+LootRules.cost(price)
-        button(owned ? current?'当前领队':'设为领队' : ready?'合成伙伴':GrowthRules.canFuse(d,id)?'材料不足':'尚未解锁',
-          owned ? !current : ready)
-      } else if (!owned) {
-        instruction='通关第 '+GrowthRules.unlockStages[id]+' 关，'+names.pet[id]+'加入树屋'
-        button('尚未解锁',false)
-      } else {
-        const goal=GrowthRules.goal(d,id)
-        instruction=goal ? '带队出击 '+GrowthRules.xp(d,id)+' / '+goal+' 次  ·  '+LootRules.cost(price) :
-          '已达三阶，合成伙伴同步继承满阶技能'
-        button(current?'当前领队':'设为领队',!current,left)
-        button(ready ? '进化到'+stages[rank] : !goal?'已满阶':GrowthRules.xp(d,id)<goal?
-          '历练不足':need?'材料不足':'尚未解锁',ready,right)
-      }
-      text(instruction,470,1278,32,'#762e0b',735)
-      text(detail,470,1321,30,'#125b4f',735)
-    }
     function petReveal(s) {
       const {id,from}=s.petReveal, d=s.progress
       const pair=GrowthRules.pairs[id-3], rank=GrowthRules.rank(d,id)
@@ -7512,21 +8027,21 @@ const Collection = (() => {
       } else text('轻触跳过',470,1408,37)
     }
     return function draw(s) {
-      if (s.panel==='wild') return Wildlife.draw(c,art,s)
       if (s.panel!=='gallery' && s.panel!=='award') return
+      if (s.panel==='gallery'&&s.skillStudy)return CareView.draw(c,art,s)
       c.save()
       c.lineJoin='round'
       c.lineCap='round'
       c.fillStyle='rgba(35,5,3,.76)'
       c.fillRect(0,0,941,1672)
-      if (s.skillStudy) Wildlife.study(c,art,s)
-      else if (s.panel==='award') drawCards(s)
+      if (s.panel==='award') drawCards(s)
+      else if(s.wildReveal)Wildlife.showReveal(c,art,s)
       else if (s.petReveal) petReveal(s)
       else gallery(s)
       c.restore()
     }
   }
-  return { create, tap, dismiss, names, talents, unlocked, copies:Cards.copies }
+  return { create, tap, dismiss, names, unlocked, copies:Cards.copies, openPet:Roster.open }
 })()
 if (typeof module!=='undefined') module.exports=Collection
 
@@ -8099,6 +8614,7 @@ if (typeof module!=='undefined') module.exports=Voyage
 const Village = (() => {
   const Life = typeof module==='undefined'?Journey:require('./journey.js')
   const Friends = typeof module==='undefined'?Growth:require('./growth.js')
+  const Roster = typeof module==='undefined'?PetRoster:require('./roster.js')
   const Wilds = typeof module==='undefined'?Wild:require('./wild.js')
   const Arcade = typeof module==='undefined'?Secret:require('./secret.js')
   const Route = typeof module==='undefined'?Campaign:require('./campaign.js')
@@ -8152,14 +8668,7 @@ const Village = (() => {
     game.cue('travel')
   }
   function viewPet(game,id) {
-    const {s}=game
-    if(id>=6) Wilds.open(game,id-6)
-    else {
-      s.albumPose=null
-      s.collection={key:'pet',id}
-      s.townBack='home'
-      s.panel='gallery'
-    }
+    Roster.open(game,id)
     game.cue('switch')
   }
   function dismiss(game) {
@@ -8603,7 +9112,7 @@ const Village = (() => {
       const small=s.notice|| (batch.count?'收下 '+batch.count+' 张新卡  ›':welcome?'去宠物树屋，用星砂和灵晶升级技能':
         d.run?'本关剩 '+(d.secret?Arcade.remaining(d):d.stock)+' 颗珠  ·  续玩不扣体力':
         route.special>=0?'特殊关 · '+route.balls+' 颗弹珠 · 体力 −5':
-        ids>=0?Wilds.name(d,ids)+(Wilds.owned(d,ids)?'可以进化了':'想和你回家'):
+        ids>=0?Wilds.owned(d,ids)?Wilds.name(d,ids)+'可以进化了':'有新伙伴等你收养':
         '限 '+route.balls+' 颗弹珠  ·  开局消耗 5 体力')
       const w=Math.max(440,93+Array.from(small).reduce((width,ch)=>width+(/^[ -~]$/.test(ch)?17:33),0))
       rect(470,1380,w,68,33,'#32101dde','#edab68',3)
@@ -8685,7 +9194,7 @@ const Village = (() => {
         }
       } else if(s.selectedPet==null) {
         const id=available(d)
-        const line=id>=0?Wilds.name(d,id)+(Wilds.owned(d,id)?'可以进化啦':'等你去收养'):
+        const line=id>=0?Wilds.owned(d,id)?Wilds.name(d,id)+'可以进化啦':'有新伙伴等你收养':
           Friends.canUpgrade(d,d.pet)?'点伙伴养成，升级「'+LootRules.castNames[d.pet]+'」':
           Math.floor(t/5)%2?'点地毯或家具，叫伙伴过来玩':'点一点伙伴，喂它一块小蛋糕'
         rect(470,1327,604,78,35,'#39121ad9','#ffde94',3)
@@ -8693,7 +9202,7 @@ const Village = (() => {
         action(194,1511,262,113,'布置树屋',true)
         action(470,1511,242,113,'伙伴养成')
         if(Friends.canUpgrade(d,d.pet)||[0,1,2,3,4,5].some(i=>Friends.ready(d,i)))badge(580,1459,'!')
-        action(748,1511,263,113,'野生手册',true)
+        action(748,1511,263,113,'奇遇伙伴',true)
         if(id>=0)badge(859,1459,'!')
       } else {
         const id=s.selectedPet,n=h.hearts[id]
@@ -9654,10 +10163,9 @@ const TableView = (() => {
       if (s.phase==='victory') voyage.victory(s)
       else if (s.phase==='defeat') voyage.defeat(s)
       else voyage.arrival(s)
-      const from=s.townBack||s.wildFrom||s.afterAward
+      const from=s.townBack||s.afterAward
       if(s.panel&&['town','home'].includes(from))City.draw(c,art,{...s,panel:from})
       if (s.panel==='map') voyage.map(s)
-      else if(s.panel==='wild') Wildlife.draw(c,art,s)
       else if (s.panel==='help') panel(s)
       else if (s.panel) drawBook(s)
     }
@@ -9676,6 +10184,7 @@ const App = (() => {
   const View = typeof module === 'undefined' ? TableView : require('./view.js')
   const Animals = typeof module === 'undefined' ? Pets : require('./pets.js')
   const Book = typeof module === 'undefined' ? Collection : require('./collection.js')
+  const Roster = typeof module === 'undefined' ? PetRoster : require('./roster.js')
   const Training = typeof module === 'undefined' ? Growth : require('./growth.js')
   const Tour = typeof module === 'undefined' ? Voyage : require('./voyage.js')
   const Life = typeof module==='undefined'?Journey:require('./journey.js')
@@ -9759,6 +10268,7 @@ const App = (() => {
     }
     function cancel() {
       active = false
+      Roster.cancel(s)
       if(s.panel==='secret')Arcade.cancel(game)
       if(s.panel==='trial')Proving.cancel(game)
       if(s.panel==='challenge')Infinite.cancel(game)
@@ -9787,7 +10297,6 @@ const App = (() => {
       if(City.scene(s))return City.dismiss(game)
       if(s.panel==='award') Book.tap(game,470,1408)
       else if(s.panel==='gallery') Book.dismiss(game)
-      else if(s.panel==='wild') Wildlife.dismiss(game)
       else if(s.panel==='secret') Arcade.dismiss(game)
       else if(s.panel==='trial') Proving.dismiss(game)
       else if(s.panel==='challenge') Infinite.dismiss(game)
@@ -9797,8 +10306,9 @@ const App = (() => {
     function openBook() {
       if(s.panel==='town'||s.panel==='home')s.townBack=s.panel
       const id=[0,1,2].find(i=>Training.ready(s.progress,i))
-      if (id!=null) s.collection={key:'pet',id}
-      s.panel='gallery'
+      if(id!=null)Book.openPet(game,id)
+      else if(s.collection&&s.collection.key==='pet')Book.openPet(game,s.collection.id)
+      else s.panel='gallery'
     }
     function down(x,y) {
       if (paused || active) return
@@ -9809,16 +10319,16 @@ const App = (() => {
         if (s.panel==='secret') { Arcade.down(game,x,y);restore();return }
         if (s.panel==='trial') { Proving.down(game,x,y);return }
         if (s.panel==='challenge') { Infinite.down(game,x,y);return }
-        if (s.panel==='wild') { Wildlife.tap(game,x,y);restore();return }
+        if (Roster.down(s,x,y))return
         if (s.panel==='map') {
           const i=Tour.select(x,y,s)
           if (i===-1) dismiss()
           else if (i!=null) swap(i)
           return
         }
-        const reveal=s.petReveal, overlay=s.panel
+        const reveal=s.petReveal||s.wildReveal, overlay=s.panel, study=s.skillStudy
         if (Book.tap(game,x,y)) {
-          cue(!reveal&&s.petReveal?'evolve':s.panel!==overlay&&s.panel==='award'?'reward':'switch')
+          if(!study&&!s.skillStudy)cue(!reveal&&(s.petReveal||s.wildReveal)?'evolve':s.panel!==overlay&&s.panel==='award'?'reward':'switch')
         } else if (y>1150 && y<1275 && x>133 && x<807) {
           if (x<470 || !s.canVibrate) game.toggle('still')
           else game.toggle('haptics')
@@ -9848,10 +10358,7 @@ const App = (() => {
       else if (y<145 && x>268 && x<675) map()
       else if ((x<123 && y>427 && y<655) || (x>822 && y>335 && y<601)) {
         const id=x>822 ? 1 : s.progress.pet===1 ? 0 : s.progress.pet
-        if(id>=6) {Wildlife.open(game,id-6);return}
-        s.albumPose=null
-        s.collection={key:'pet',id}
-        s.panel='gallery'
+        Book.openPet(game,id)
       }
       else if (y>1517 && y<1650 && x>75 && x<=620) {
         s.collection={key:'card',id:s.progress.card}
@@ -9863,9 +10370,11 @@ const App = (() => {
       }
     }
     function move(x,y) {
+      if(!paused&&s.petDrag)Roster.move(s,(x-ox)/scale,(y-oy)/scale)
       if(!paused&&s.panel==='trial')Proving.move(game,(x-ox)/scale,(y-oy)/scale)
     }
-    function up() {
+    function up(x,y) {
+      if(s.petDrag){Roster.up(game,(x-ox)/scale,(y-oy)/scale);return}
       if (s.panel==='trial') { Proving.up(game);return }
       if (s.panel==='challenge') { Infinite.up(game);return }
       if (s.panel==='secret') { Arcade.up(game);return }
@@ -9878,12 +10387,13 @@ const App = (() => {
       const dt = last === null ? 0 : Math.min(.10,Math.max(0,(stamp-last)/1000))
       last=stamp
       game.update(dt)
+      Roster.update(s,dt)
       if(s.panel==='secret') Arcade.update(game,dt)
       else if(s.panel==='trial') Proving.update(game,dt)
       else if(s.panel==='challenge') Infinite.update(game,dt)
       else City.update(game,dt)
       Animals.update(pets,s,dt)
-      const location=City.scene(s)?s.panel:s.townBack||s.wildFrom
+      const location=City.scene(s)?s.panel:s.townBack
       const scene=location==='town'?'town':['home','decor'].includes(location)?'home':Tour.plates[s.board]
       ctx.save()
       ctx.scale(ratio,ratio)
@@ -9916,13 +10426,15 @@ const App = (() => {
     schedule()
     return {
       down, move, up, cancel, resize,
+      scroll(dy){return !paused&&Roster.scroll(s,dy/scale)},
       pause() { cancel(); paused=true },
       resume() { paused=false; last=null; game.refill(); schedule() },
       key(key) {
         if(s.phase==='defeat'){if(key==='Escape')game.leaveDefeat();return}
         if (key === 'Escape') { cancel(); dismiss(); return }
         if (s.phase === 'charge') return
-        if (s.panel==='award' || s.petReveal || s.phase==='victory') return
+        if (s.panel==='award' || s.petReveal || s.wildReveal || s.phase==='victory') return
+        if(key==='ArrowDown'||key==='ArrowUp')Roster.scroll(s,key==='ArrowDown'?Roster.pitch:-Roster.pitch)
         if (key === 'b') map()
         if (/^[1-7]$/.test(key)) swap(Number(key))
         if (key === 'h'&&(!s.panel||s.panel==='help')) s.panel = s.panel==='help' ? '' : 'help'
@@ -9978,8 +10490,8 @@ document.body.style.setProperty("--board","url("+images['assets/oak.jpg']+")");
     }
     const d=s.progress
     const action = {ready:'按住蓄力',charge:'松开发射',roll:'弹射中',return:'回击中',hit:'命中',defeat:'本关失败',victory:'击败'+Levels.list[s.board].boss}
-    const overlay = {award:'获得积分卡',help:'玩法帮助',gallery:'传说图鉴',map:'闯关地图',
-      town:'星灯小镇',home:'宠物树屋',decor:'树屋布置',secret:'特殊关卡',challenge:'无限挑战',trial:'终极试炼',wild:'野生伙伴'}
+    const overlay = {award:'获得积分卡',help:'玩法帮助',gallery:s.skillStudy?'宠物养成':s.collection?.key==='pet'?'宠物图鉴':'传说图鉴',map:'闯关地图',
+      town:'星灯小镇',home:'宠物树屋',decor:'树屋布置',secret:'特殊关卡',challenge:'无限挑战',trial:'终极试炼'}
     const mode=s.panel==='challenge'&&s.hall&&s.hall.current
     const report=s.attack&&s.attack.loot
     const inTown=scene==='town'||scene==='home'
@@ -10026,8 +10538,13 @@ document.body.style.setProperty("--board","url("+images['assets/oak.jpg']+")");
   canvas.addEventListener('pointerup',e=>{
     if (pointer!==e.pointerId) return
     pointer=null
-    controller.up()
+    const box=canvas.getBoundingClientRect()
+    controller.up(e.clientX-box.left,e.clientY-box.top)
   })
+  canvas.addEventListener('wheel',e=>{
+    const scale=e.deltaMode===1?16:e.deltaMode===2?canvas.clientHeight:1
+    if(controller&&pointer===null&&controller.scroll(e.deltaY*scale))e.preventDefault()
+  },{passive:false})
   for (const event of ['pointercancel','lostpointercapture']) {
     canvas.addEventListener(event,e=>{ if (pointer===e.pointerId) cancel() })
   }
