@@ -4478,6 +4478,9 @@ const Depth=(()=>{
   const waves=10,waveTime=3,goal=10,blastRadius=151
   const cell=115,layer=101,roof=472
   const speed=890,gravity=1180
+  // Old mine checkpoints finish with their original hit budgets. New games
+  // use one visible clock for the whole volley, including all reinforcements.
+  const seconds=4,limit=18,chain=10
   const sockets=[340,470,600],hover=420
   const powers={
     split:['#67faff','#006dc7','#14206a','split'],
@@ -4519,6 +4522,8 @@ const Depth=(()=>{
       r.plate='magma'
       r.left=8
       r.aim=0
+      r.goal=40
+      r.rush={elapsed:0,broken:0,hits:0,peak:3,best:0}
       r.drops=[]
       r.extras=[]
       r.depth=r.gems=r.scroll=r.broken=0
@@ -4552,6 +4557,13 @@ const Depth=(()=>{
     r.sparks=[]
     effect(r,'launch',r.ball.x,r.ball.y,sky(r)?'#95ffff':'#ffe69f')
     r.phase='roll'
+    if(r.rush){
+      const v=r.rush
+      v.elapsed=v.broken=v.hits=v.bonus=v.added=v.dropped=0
+      v.peak=3
+      // Leave the leading shot on the player's chosen line.
+      for(const side of [-1,1])child(r,r.ball,angle+side*.18,820,.1)
+    }
     if(sky(r)){
       r.wave++
       r.cool.fill(0)
@@ -4562,11 +4574,11 @@ const Depth=(()=>{
     r.sparks=[]
     r.ball=null
     if(!r.left||sky(r)&&!r.guard){
-      r.won=sky(r)?r.guard>0:r.depth>=goal
+      r.won=sky(r)?r.guard>0:r.depth>=(r.goal||goal)
       r.phase='done'
     }else{
       r.phase='ready'
-      cue('pocket')
+      if(!r.rush)cue('pocket')
     }
   }
   function bounce(b,nx,ny,depth,min,rest){
@@ -4704,11 +4716,13 @@ const Depth=(()=>{
   // shaft. Missed capsules wait there between shots. They are screen-relative,
   // so a chain reaction cannot scroll a prize through the ceiling.
   function release(r,x,y){
+    if(r.rush&&r.rush.dropped>=3)return
     if(r.drops.length===sockets.length||r.drops.some(d=>d.age<.18))return
     if(r.broken>1&&random(r,100)>=14)return
     const type=r.broken===1?'split':Object.keys(powers)[random(r,3)]
     const open=sockets.filter(u=>!r.drops.some(d=>d.to===u))
     const to=open.reduce((a,b)=>Math.abs(a-x)<=Math.abs(b-x)?a:b)
+    if(r.rush)r.rush.dropped++
     r.drops.push({type,x,y,to,age:0})
   }
   function rise(r,dt){
@@ -4723,13 +4737,31 @@ const Depth=(()=>{
     }
     return moving
   }
+  function child(r,origin,angle,v,delay=0){
+    r.extras.push({x:origin.x,y:origin.y,vx:v*Math.sin(angle),vy:v*Math.cos(angle),
+      age:0,delay,energy:4,spin:Spin.create(),trail:[]})
+  }
+  function fan(r,origin,count,center,arc){
+    const n=Math.min(count,limit-1-r.extras.length)
+    if(n<=0)return 0
+    for(let j=0;j<n;j++){
+      const a=center+arc*((j+.5)/n-.5)
+      child(r,origin,a,900+65*(j%3))
+    }
+    r.rush.peak=r.extras.length+1
+    r.rush.bonus=.45
+    r.rush.added=n
+    return n
+  }
   function collect(r,b,cue){
     for(let i=r.drops.length-1;i>=0;i--){
       const d=r.drops[i],type=d.type
-      // Let the capsule emerge before it can be collected. Splitting a
-      // split ball is allowed, but never discard a pickup at the three-ball cap.
+      // Let the capsule emerge before collection. A full volley leaves a
+      // split pickup in place for the next shot.
       if(d.age<.22||Math.hypot(d.x-b.x,d.y-b.y)>radius+29)continue
-      if(type==='split'){
+      if(type==='split'&&r.rush){
+        if(!fan(r,b,5,Math.atan2(b.vx,b.vy),4.5))continue
+      }else if(type==='split'){
         if(r.extras.length>=2)continue
         for(const sign of [-1,1]){
           const vx=sign*625,vy=Math.sign(b.vy||1)*625
@@ -4737,6 +4769,8 @@ const Depth=(()=>{
             spin:Spin.create(),trail:[]})
           if(r.extras.length>=2)break
         }
+      }else if(r.rush&&type==='power'){
+        for(const p of [r.ball,...r.extras])p.power=2
       }else if(type==='power'){
         b.power=2
         b.energy=Math.min(4,b.energy+1)
@@ -4760,6 +4794,19 @@ const Depth=(()=>{
     }
     r.depth=Math.max(r.depth,row.n)
     r.broken++
+    if(r.rush){
+      const v=r.rush
+      v.broken++
+      v.best=Math.max(v.best,v.broken)
+      if(v.broken%(chain*2)===0)v.sweep=true
+      if(v.broken%chain===0){
+        const from={x:r.start[0],y:r.start[1]}
+        if(fan(r,from,3,.28*Math.sin(v.broken),1.94)){
+          effect(r,'pickup',from.x,from.y,'#63efff')
+          cue('split')
+        }else cue('star')
+      }
+    }
     release(r,x,y)
     const gem=block.kind==='gem',blast=block.kind==='blast'
     const rank=tier(row.n),gain=gem?[50,100,200,400][rank]:block.kind==='iron'?25:10
@@ -4782,6 +4829,18 @@ const Depth=(()=>{
       for(const adjacent of r.rows)if(Math.abs(adjacent.n-row.n)===1)detonate(adjacent,i)
     }
   }
+  function sweep(r,cue){
+    // Resolve once the current chain has finished. Do not recursively slice
+    // the array being swept if a fire crystal happens to start another chain.
+    r.rush.sweep=false
+    const row=r.rows.find(a=>a.n>r.depth)
+    if(!row)return
+    const y=roof+(row.n-.5)*layer-r.scroll
+    for(let i=0;i<row.cells.length;i++)crumble(r,row,i,cue,row.cells[i].hp)
+    r.rush.beam={y,age:0}
+    reveal(r)
+    cue('bolt')
+  }
   function contact(r,b,cue){
     for(const row of r.rows){
       const y=roof+(row.n-1)*layer-r.scroll
@@ -4789,10 +4848,19 @@ const Depth=(()=>{
       for(let i=0;i<6;i++){
         if(!row.cells[i].hp)continue
         const x=left+i*cell
-        const dx=b.x-Math.max(x+2,Math.min(x+cell-2,b.x))
-        const dy=b.y-Math.max(y+2,Math.min(y+layer-2,b.y))
-        const distance=Math.hypot(dx,dy)
-        if(distance>=radius||!distance)continue
+        let dx=b.x-Math.max(x+2,Math.min(x+cell-2,b.x))
+        let dy=b.y-Math.max(y+2,Math.min(y+layer-2,b.y))
+        let distance=Math.hypot(dx,dy)
+        if(distance>=radius)continue
+        // A simultaneous corner hit or a just-split child can start a tick
+        // inside the next solid surface. Project it back to the nearest face.
+        if(!distance){
+          const edges=[b.x-x-2,x+cell-2-b.x,b.y-y-2,y+layer-2-b.y]
+          const n=edges.indexOf(Math.min(...edges))
+          dx=[-1,1,0,0][n];dy=[0,0,-1,1][n]
+          b.x+=dx*edges[n];b.y+=dy*edges[n]
+          distance=1
+        }
         // Drill hits shatter the entire cell without reflecting, regardless
         // of hardness. Normal hits use the circle's actual contact normal.
         const drill=b.pierce>0
@@ -4801,12 +4869,13 @@ const Depth=(()=>{
           crumble(r,row,i,cue,row.cells[i].hp)
           effect(r,'drill',b.x,b.y,powers.pierce[0])
         }else{
-          if(!bounce(b,dx/distance,dy/distance,radius-distance,172,.46))continue
+          if(!bounce(b,dx/distance,dy/distance,radius-distance,r.rush?400:172,r.rush ? .77 : .46))continue
           crumble(r,row,i,cue,b.power||1)
           b.vx=b.vx*.88+random(r,117)-58
         }
         reveal(r)
-        b.energy--
+        if(r.rush)r.rush.hits++
+        else b.energy--
         // A corner can touch three cells at once. Resolve the next solid
         // surface now, before the centre moves inside it on the next tick.
         if(!drill||!b.energy)return
@@ -4818,9 +4887,13 @@ const Depth=(()=>{
     if(!r.drops)r.drops=[]
     if(!r.extras)r.extras=[]
     const rising=rise(r,dt)
-    const target=Math.max(0,r.depth-2)*layer
-    const movement=Math.min(dt*610,target-r.scroll)
+    const target=Math.max(0,r.depth-(r.rush?3:2))*layer
+    const movement=Math.min(dt*(r.rush?960:610),target-r.scroll)
     r.scroll+=movement
+    if(r.rush&&r.rush.beam){
+      r.rush.beam.y-=movement
+      if((r.rush.beam.age+=dt)>.35)r.rush.beam=null
+    }
     for(const f of r.sparks)if(f.kind!=='pickup')f.y-=movement
     while(r.rows.length&&r.rows[0].n*layer<=r.scroll)r.rows.shift()
     // Show the final break and let the camera catch up before handing the
@@ -4831,37 +4904,56 @@ const Depth=(()=>{
       if(r.ball.age-r.ball.settle>.34&&r.scroll>=target&&!rising)finish(r,cue)
       return
     }
-    // The camera and the shared volley timer advance once per tick, never once
-    // per marble. New children enter on the next tick, at their parent's age.
+    // The camera and shared clock advance only once per tick. New children
+    // start moving on the following tick and never extend the shot.
+    const v=r.rush
+    if(v){
+      v.elapsed=Math.min(seconds,v.elapsed+dt)
+      v.bonus=Math.max(0,v.bonus-dt)
+    }
     for(let i=r.extras.length-1;i>=-1;i--){
       const b=i<0?r.ball:r.extras[i],x=b.x,y=b.y
+      if(b.delay>1e-8){b.delay-=dt;continue}
       b.y=Math.max(top+radius,b.y-movement)
       move(r,b,dt,gravity,cue)
-      if(b.energy&&b.age<6){
+      if(v||b.energy&&b.age<6){
         collect(r,b,cue)
         contact(r,b,cue)
       }
       constrain(b)
-      if(!b.energy||b.age>=6||b.y>1290){
+      if(v&&b.y>1240){
+        b.y=1240
+        b.vy=-Math.abs(b.vy)
+      }
+      if(!v&&(!b.energy||b.age>=6||b.y>1290)){
         if(i>=0)r.extras.splice(i,1)
         else if(r.extras.length)r.ball=r.extras.shift()
         else b.settle=b.age
       }else if(i>=0){
         Spin.roll(b.spin,b.x-x,b.y-y+movement,22)
         b.trail.push([b.x,b.y])
-        if(b.trail.length>14)b.trail.shift()
+        if(b.trail.length>(v?7:14))b.trail.shift()
       }
+    }
+    if(v&&v.sweep)sweep(r,cue)
+    if(v&&v.elapsed>=seconds-1e-8){
+      v.elapsed=seconds
+      for(const b of [r.ball,...r.extras])effect(r,'recall',b.x,b.y,'#95ffff')
+      r.extras=[]
+      r.ball.settle=r.ball.age
+      cue('pocket')
     }
   }
   function summary(r){
     return sky(r)?'守住 '+Math.max(0,r.wave-Number(!r.guard))+' 波 · 击退 '+r.kills+' 只':
-      '掘进 '+r.depth+' 米 · 找到 '+r.gems+' 颗宝石'
+      r.rush?'掘进 '+r.depth+' 米 · 最高 '+r.rush.best+' 连碎':
+        '掘进 '+r.depth+' 米 · 找到 '+r.gems+' 颗宝石'
   }
   function hud(r){
     const charging=r.phase==='charge'
     return sky(r)?{title:'第 '+Math.min(waves,r.wave+Number(r.phase==='ready'||charging))+' 波',value:'守护 '+r.guard+'/3',
       hint:charging?'轻发偏左，满力偏右 · 松手迎战':'守住十波 · 撞星鼓震碎附近小怪'}:
-      {title:'地下 '+r.depth+' 米',value:'宝石 '+r.gems+' 颗',hint:'掘进 '+goal+' 米 · 火晶能炸开相邻矿石'}
+      {title:'地下 '+r.depth+' 米',value:'宝石 '+r.gems+' 颗',hint:'掘进 '+(r.goal||goal)+' 米 · 火晶能炸开相邻矿石'}
   }
 
   // Shared with the host's help sheet. The same silhouettes are visible even
@@ -5032,17 +5124,18 @@ const Depth=(()=>{
       c.restore()
     }
     function winch(){
-      // Twin brass lanterns and the four segments on the launcher replace
-      // the old text overlay. Leave the full aiming cone free below them.
+      // Keep the live counters above the aiming cone and all active balls.
       const brass=gradient(212,92,'#fff5c7','#f2a842','#77351c','#dc8137')
       box(470,249,678,58,28,gradient(221,57,'#43141c','#853d25','#36101d'))
       for(const side of [-1,1]){
         const x=470+side*258
-        box(x,253,137,37,18,'#31101a','#ba5a2d',3)
-        for(let i=-2;i<=2;i++){
-          const u=x+i*21
-          line(u-5,261,u+5,245,'#eda149',7)
-          line(u-5,261,u+4,247,'#843114',4)
+        if(!r.rush){
+          box(x,253,137,37,18,'#31101a','#ba5a2d',3)
+          for(let i=-2;i<=2;i++){
+            const u=x+i*21
+            line(u-5,261,u+5,245,'#eda149',7)
+            line(u-5,261,u+4,247,'#843114',4)
+          }
         }
         line(x,277,x,313,'#24152b',13)
         line(x,277,x,313,'#a95626',5)
@@ -5059,6 +5152,27 @@ const Depth=(()=>{
       dot(470,324,45,brass,ink,5)
       dot(470,324,34,'#1e1022','#72311a',5)
       dot(470,324,31,null,'#ffde80',2)
+      if(r.rush){
+        const v=r.rush,live=r.phase==='roll',n=live?v.peak:3
+        const remaining=live?seconds-v.elapsed:seconds
+        const burst=!s.progress.still&&live?v.bonus||0:0
+        const hot=remaining<1
+        box(470,251,676,66,30,'#351323',brass,5)
+        box(470,251,242,60,27,'#200d1c',brass,5)
+        const bar=230*remaining/seconds
+        if(bar>1)box(355+bar/2,251,bar,48,24,gradient(227,47,...(hot?
+          ['#ff8664','#e63626','#952137']:['#fff7a3','#faae1a','#e55311'])))
+        const tenth=Math.ceil(remaining*10-1e-7)/10
+        text(tenth.toFixed(1)+' 秒',470,253,39,cream,ink,7)
+        text(n+' 珠',240,254,38+Math.round(12*burst),n>=limit?'#ffe665':'#92f7ff',ink,4)
+        text((!live&&v.broken?'上发 ':'碎 ')+v.broken+' 块',700,254,live?35:30,v.broken>=chain?'#ffee73':cream,ink,4)
+        if(burst>0){
+          c.save();c.globalAlpha=Math.min(1,burst*5)
+          text('+'+v.added,291,325-(.45-burst)*75,45,'#7affff',ink,6)
+          c.restore()
+        }
+        return
+      }
       box(470,255,283,68,31,brass,ink,4)
       box(470,255,263,51,21,'#321119','#8f4022',3)
       const energy=r.ball?r.ball.energy:4
@@ -5160,10 +5274,18 @@ const Depth=(()=>{
         if(!still)star(23,-24,8+4*Math.sin(t),4,cream)
         c.restore()
       }
-      if(!r.ball)return
+      if(!r.ball||r.rush&&r.ball.settle)return
       for(const b of [r.ball,...(r.extras||[])]){
+        if(b.delay>1e-8)continue
         const child=b!==r.ball
         const color=b.pierce>0?'#d59bff':b.power?'#ffad16':child?'#56e4ff':null
+        if(child&&r.rush){
+          if(!still)FX.trail(c,b.trail,b.pierce?2:b.power?1:0,11)
+          dot(b.x,b.y,21,null,color,4)
+          if(view&&view.marble)view.marble(s,b.x,b.y,18,still?undefined:b.spin,0,time)
+          else dot(b.x,b.y,18,'#4ddcff',cream,3)
+          continue
+        }
         if(color){
           glow(b.x,b.y,51,color+'8c')
           dot(b.x,b.y,26,null,color,5)
@@ -5266,10 +5388,28 @@ const Depth=(()=>{
     }
     function flashes(){
       const still=s.progress.still
+      if(r.rush&&r.rush.beam){
+        const {y,age}=r.rush.beam,k=age/.35
+        c.save()
+        c.globalAlpha=1-k*k
+        if(!still){
+          const w=58*(1-k)
+          box(470,y,688,w*2,0,gradient(y-w,w*2,'#ffba1400','#ffd315ef','#ff741400'))
+          line(128,y,812,y,'#ffd333',28*(1-k))
+          for(let i=0;i<6;i++)star(182+i*115,y+Math.sin(i)*64*k,31-19*k,4,cream,'#ff8240')
+        }
+        line(128,y,812,y,cream,still?6:12*(1-k))
+        c.restore()
+      }
       for(const f of r.sparks){
         const k=Math.min(1,f.age/.45)
         c.save()
         if(still)dot(f.x,f.y,22,null,f.color,5)
+        else if(f.kind==='recall'){
+          c.globalAlpha=1-k
+          dot(f.x,f.y,21+k*27,null,f.color,5)
+          star(f.x,f.y,22*(1-k),4,cream)
+        }
         else if(f.kind==='tap'||f.kind==='launch')FX.burst(c,f.x,f.y,f.age,wind?-1:1,f.kind==='tap'?.38:.58)
         else{
           c.globalAlpha=1-k*k
@@ -5279,6 +5419,9 @@ const Depth=(()=>{
         c.restore()
       }
       for(const f of r.sparks)if(f.label){
+        // A full fan may demolish several rows in one second. The running
+        // counter covers ordinary rocks, leaving the rare gem payouts readable.
+        if(r.rush&&f.kind!=='gem'&&r.rush.broken>=chain)continue
         const k=Math.min(1,f.age/.45),gem=f.kind==='gem',big=wind||gem
         const x=Math.max(177,Math.min(763,f.x))
         // Stack the gem name and score within a single column so even
@@ -5299,9 +5442,647 @@ const Depth=(()=>{
     if(!wind)capsules()
     c.restore()
   }
-  return {init,launch,step,draw,summary,hud,speed,gravity,icon,aimY,blocked}
+  return {init,launch,step,draw,summary,hud,speed,gravity,icon,aimY,blocked,seconds,limit,chain}
 })()
 if(typeof module!=='undefined')module.exports=Depth
+
+</script>
+<script>
+'use strict'
+
+// One swipe releases the entire fan. Every projectile shares the wave timer,
+// never a hit budget. The next formation waits while aiming or choosing a gift.
+const Defense=(()=>{
+  const FX=typeof module==='undefined'?Combat:require('./combat.js')
+  const Spin=typeof module==='undefined'?MarbleSpin:require('./spin.js')
+  const Body=typeof module==='undefined'?CompanionBody:require('./companion-body.js')
+  const speed=1150,gravity=0,left=94,right=846,roof=288,gate=1118
+  const waves=10,mid=470,tau=Math.PI*2
+  const lanes=[155,260,365,470,575,680,785]
+  const cards={
+    fan:['星雨齐射','每波多发射 2 颗弹珠','#42d7ff'],
+    fire:['烈焰强击','中间 3 球每次伤害 +1','#ff8840'],
+    arc:['闪电连锁','命中时电击附近另一只怪','#cc95ff'],
+    nova:['破星爆发','击退时震伤周围怪物','#ffc854'],
+    frost:['冰川之息','怪物下落速度降低 30%','#9dfaff'],
+    heart:['守护铃铛','恢复 1 心，失守时反击全场','#ff719d'],
+    wall:['雷霆反射','每撞墙 5 次，落雷打最前方的怪','#ffbc4d'],
+    chase:['乘胜追击','越过中线的怪额外受到 1 点伤害','#96ff90']
+  }
+  function random(r,n){
+    r.rng=(Math.imul(1664525,r.rng)+1013904223)>>>0
+    return Math.floor(n*r.rng/4294967296)
+  }
+  function fx(r,kind,x,y,extra={}){
+    if(r.flashes.length>=30)r.flashes.shift()
+    r.flashes.push({kind,x,y,age:0,...extra})
+  }
+  const waveLength=n=>n===waves?4.7:3.4
+  const number=r=>r.skills.includes('fan')?7:5
+  const slots=[159,241,699,781]
+  function inspect(r,x,y){
+    const i=slots.findIndex(px=>Math.abs(x-px)<=40&&Math.abs(y-249)<46)
+    return i<0?null:r.skills[i]
+  }
+  function detail(c,ui,r,id){
+    const [name,hint,tint]=cards[id],{box,text,fade}=ui
+    c.fillStyle='#071730b8';c.fillRect(0,0,941,1672)
+    box(mid,750,724,475,56,fade(520,990,'#244b87','#231646'),tint,6)
+    c.save();c.translate(mid,616);c.scale(2.1,2.1);icon(c,ui,id,0,0);c.restore()
+    text(name,mid,752,52,tint,ink,7)
+    text(hint,mid,837,Math.min(40,Math.floor(620/hint.length)),cream,ink,4)
+    text('本局生效  ·  点按继续',mid,927,32,'#a0fbfa',ink,3)
+  }
+  const hitRadius=kind=>kind==='king'?70:kind==='armor'?40:kind==='dash'?31:35
+  function enemy(r,kind,lane,y,wave){
+    const radius=hitRadius(kind)
+    const hp=kind==='king'?15:kind==='armor'?4+Number(wave>=7):
+      kind==='dash'?2+Number(wave>=6):1+Number(wave>=4)+Number(wave>=7)
+    const drift=random(r,628)*.01
+    const pace=kind==='king'?80:kind==='armor'?103:kind==='dash'?194:118
+    const base=lanes[lane]
+    return {kind,radius,hp,max:hp,x:base,base,y,pace,drift,hit:0}
+  }
+  function formation(r){
+    const w=r.wave+1
+    r.pending=[]
+    r.duration=waveLength(w)
+    // Use a mix of chevrons, flanks and gaps. Later packets arrive mid-wave.
+    const mirror=random(r,2)
+    function add(kind,lane,y,at=0){
+      if(mirror)lane=6-lane
+      const m=enemy(r,kind,lane,y,w)
+      if(kind==='king'){
+        for(const q of r.mobs)if(Math.abs(q.base-m.base)<=105)
+          m.y=Math.min(m.y,q.y-q.radius-m.radius-11)
+      }
+      if(at)r.pending.push({at,m})
+      else r.mobs.push(m)
+    }
+    if(w===1){
+      for(let i=0;i<5;i++)add(i===2?'armor':'bat',1+i,660-Math.abs(2-i)*93)
+      for(const lane of [0,3,6])add('bat',lane,350)
+    }else if(w===waves){
+      add('king',2,409)
+      for(const lane of [0,4,5,6])add(lane===4||lane===6?'armor':'bat',lane,348)
+    }else{
+      const patterns=[[0,1,3,5,6],[0,2,3,4,6],[0,1,2,3,6],[1,2,4,5],[0,1,2,3,4,5,6]]
+      const pattern=patterns[(w+random(r,patterns.length))%patterns.length]
+      for(const i of pattern){
+        const kind=w>=3&&i===(w%2?1:5)?'dash':(i===3&&w>=3||w>=6&&i===0)?'armor':'bat'
+        add(kind,i,342+Math.abs(i-3)*11)
+      }
+    }
+    const packet=w<=2?3:w<=6?5:6
+    const offset=random(r,7)
+    for(let j=0;j<packet;j++){
+      const lane=(offset+j*3)%7
+      if(w===waves&&[1,2,3].includes(lane))continue
+      // Advance the penultimate reserves early, leaving the king room to
+      // enter even if the player has slowed a full lane with frost.
+      add(j===1&&w>1?'dash':j===3&&w>=6?'armor':'bat',lane,336,w===waves-1?1.28:1.72)
+    }
+  }
+  function init(r){
+    Object.assign(r,{defense:1,plate:'heaven',rng:r.seed>>>0,score:0,won:false,phase:'ready',
+      start:[mid,1086],aim:0,guard:3,wave:0,left:waves,kills:0,bossDown:false,skills:[],
+      ball:null,mobs:[],flashes:[],extras:[],offers:[]})
+    formation(r)
+  }
+  function blocked(r,x,y){
+    return x<=left+22||x>=right-22||y<=roof+22||r.mobs.some(m=>Math.hypot(x-m.x,y-m.y)<m.radius+12)
+  }
+  function launch(r){
+    r.phase='roll'
+    r.wave++
+    r.lastArc=r.lastBoom=-1
+    r.wallHits=r.combo=0
+    r.freeze=r.skills.includes('frost')
+    r.flashes=[]
+    const count=number(r)
+    function ball(i){
+      const angle=r.aim+i*.109,charge=Math.abs(i)<=1&&r.skills.includes('fire')
+      return {x:r.start[0],y:r.start[1],age:0,vx:speed*Math.sin(angle),vy:-speed*Math.cos(angle),
+        damage:charge?2:1,energy:charge?32:4,radius:i?16:22}
+    }
+    r.ball=ball(0)
+    r.extras=[]
+    for(let i=1;i<count;i++){
+      const side=i%2?1:-1,pair=Math.ceil(i/2)
+      r.extras.push({...ball(side*pair),delay:pair*.053,spin:Spin.create(),trail:[]})
+    }
+  }
+  function offer(r){
+    const pool=Object.keys(cards).filter(id=>!r.skills.includes(id))
+    r.offers=[]
+    while(r.offers.length<3){
+      const available=r.wave===2?3-r.offers.length:pool.length
+      r.offers.push(pool.splice(random(r,available),1)[0])
+    }
+    r.phase='choose'
+  }
+  function tap(r,x,y,cue=()=>{}){
+    if(r.phase!=='choose'||Math.abs(x-mid)>340)return
+    const i=r.offers.findIndex((id,i)=>Math.abs(y-590-i*220)<95)
+    if(i<0)return
+    const id=r.offers[i]
+    r.skills.push(id)
+    if(id==='heart')r.guard=Math.min(3,r.guard+1)
+    r.offers=[]
+    r.phase='ready'
+    cue('reward')
+  }
+  function finish(r,cue){
+    r.ball=null
+    r.extras=[]
+    r.freeze=false
+    r.flashes=[]
+    FX.events(r).length=0
+    if(!r.left||!r.guard){
+      r.won=r.guard>0&&r.bossDown
+      r.phase='done'
+      return
+    }
+    if(r.wave%2===0){
+      offer(r)
+      cue('party')
+    }else{
+      r.phase='ready'
+      cue('pocket')
+    }
+    formation(r)
+  }
+  function zap(r,x,y,m,cue){
+    fx(r,'arc',x,y,{endX:m.x,endY:m.y})
+    if(r.ball.age-r.lastArc>.15){cue('zap');r.lastArc=r.ball.age}
+    wound(r,m,1,cue,true)
+  }
+  function wound(r,m,amount,cue,secondary=false){
+    if(m.hp<=0)return
+    m.hp=Math.max(0,m.hp-amount)
+    m.hit=.12
+    if(m.hp){
+      cue(m.kind==='king'?'boss':'peg',{index:m.hp,speed})
+      return
+    }
+    const king=m.kind==='king'
+    if(king)r.bossDown=true
+    r.kills++
+    r.combo++
+    const points=king?120:m.kind==='armor'?19:m.kind==='dash'?15:8
+    const gain=points+Math.min(5,r.combo-1)+Number(r.ball.age<1.65)*3
+    r.score+=gain
+    fx(r,'pop',m.x,m.y,{variant:m.kind,gain})
+    cue(king?'smash':'pop')
+    if(!secondary&&r.skills.includes('nova')){
+      fx(r,'nova',m.x,m.y)
+      if(r.ball.age-r.lastBoom>.21){cue('drum');r.lastBoom=r.ball.age}
+      for(const q of r.mobs)if(q.hp&&Math.hypot(m.x-q.x,m.y-q.y)<=181)wound(r,q,1,cue,true)
+    }
+  }
+  function strike(r,b,m,nx,ny,cue){
+    b.energy+=5
+    FX.contact(r,'peg',0,m.x+nx*m.radius,m.y+ny*m.radius,speed)
+    const extra=Number(r.skills.includes('chase')&&m.y>700)
+    wound(r,m,b.damage+extra,cue)
+    if(r.skills.includes('arc')){
+      let target,reach=291
+      for(const q of r.mobs){
+        if(q===m||!q.hp)continue
+        const dist=Math.hypot(q.x-m.x,q.y-m.y)
+        if(dist<reach){target=q;reach=dist}
+      }
+      if(target)zap(r,m.x,m.y,target,cue)
+    }
+  }
+  function travel(r,b,dt,cue){
+    if(b.delay>0){b.delay-=dt;return}
+    const x=b.x,y=b.y
+    b.age+=dt
+    b.x+=b.vx*dt
+    b.y+=b.vy*dt
+    const rad=b.radius
+    let touch=false
+    if(b.x<left+rad||b.x>right-rad){
+      b.x=Math.max(left+rad,Math.min(right-rad,b.x))
+      b.vx=b.x<mid?Math.abs(b.vx):-Math.abs(b.vx)
+      touch=true
+    }
+    if(b.y<roof+rad||b.y>gate-rad){
+      b.y=Math.max(roof+rad,Math.min(gate-rad,b.y))
+      b.vy=b.y<700?Math.abs(b.vy):-Math.abs(b.vy)
+      touch=true
+    }
+    if(touch){
+      if(b===r.ball)FX.contact(r,'wall',0,b.x,b.y)
+      cue('wall',{speed})
+      if(r.skills.includes('wall')&&++r.wallHits%5===0){
+        let target
+        for(const m of r.mobs)if(m.hp&&(!target||target.y<m.y))target=m
+        if(target)zap(r,b.x,b.y,target,cue)
+      }
+    }
+    for(const m of r.mobs){
+      if(!m.hp)continue
+      const dx=b.x-m.x,dy=b.y-m.y,limit=rad+m.radius
+      const dist2=dx*dx+dy*dy
+      if(dist2>=limit*limit)continue
+      const d=Math.sqrt(dist2)||1,nx=dx/d,ny=dy/d
+      const dot=b.vx*nx+b.vy*ny
+      if(dot>=0)continue
+      b.x=Math.max(left+rad,Math.min(right-rad,b.x+nx*(limit-d)))
+      b.y=Math.max(roof+rad,Math.min(gate-rad,b.y+ny*(limit-d)))
+      b.vx-=2*dot*nx;b.vy-=2*dot*ny
+      // Avoid long, near-horizontal loops after a glancing blow.
+      if(Math.abs(b.vy)<260){
+        b.vy=b.vy>=0?260:-260
+        b.vx=Math.sign(b.vx)*Math.sqrt(speed*speed-260*260)
+      }
+      strike(r,b,m,nx,ny,cue)
+      break
+    }
+    if(b.spin){
+      Spin.roll(b.spin,b.x-x,b.y-y,rad)
+      b.trail.push([b.x,b.y])
+      if(b.trail.length>8)b.trail.shift()
+    }
+  }
+  function approach(r,dt,cue){
+    const t=r.ball.age
+    while(r.pending.length&&r.pending[0].at<=t)r.mobs.push(r.pending.shift().m)
+    const ahead=[]
+    for(const m of r.mobs){
+      m.hit=Math.max(0,m.hit-dt)
+      if(!m.hp)continue
+      m.y+=m.pace*dt*(r.freeze ? .7 : 1)
+      const king=m.kind==='king'
+      m.x=m.base+(king?65:10)*Math.sin(m.drift+m.y/(king?97:71))
+      // Keep the trailing ranks from hiding the enemies' faces and HP.
+      for(const q of ahead){
+        if(q.base===m.base||king&&Math.abs(q.x-m.x)<m.radius+q.radius)
+          m.y=Math.max(roof+m.radius+8,Math.min(m.y,q.y-m.radius-q.radius-11))
+      }
+      ahead.push(m)
+      if(m.y+m.radius>=gate){
+        r.guard=Math.max(0,r.guard-1)
+        m.hp=0
+        fx(r,'breach',m.x,gate)
+        cue('hit')
+        if(r.skills.includes('heart')){
+          fx(r,'counter',m.x,gate)
+          for(const q of r.mobs)if(q.hp)wound(r,q,2,cue,true)
+        }
+      }
+    }
+  }
+  function step(r,dt,cue=()=>{}){
+    if(r.phase!=='roll')return
+    for(const f of r.flashes)f.age+=dt
+    while(r.flashes.length&&r.flashes[0].age>.52)r.flashes.shift()
+    approach(r,dt,cue)
+    travel(r,r.ball,dt,cue)
+    for(const b of r.extras)travel(r,b,dt,cue)
+    r.mobs=r.mobs.filter(m=>m.hp)
+    if(!r.guard||r.ball.age+1e-8>=r.duration)finish(r,cue)
+  }
+  function summary(r){
+    if(r.wave===waves&&!r.bossDown)return '首领未击退 · 消灭 '+r.kills+' 只'
+    return '守住 '+(r.wave-Number(!r.guard))+' 波 · 击退 '+r.kills+' 只'
+  }
+  const ink='#181a48',gold='#ffce66',cream='#fff9d6'
+  function poly(c,xy,fill,edge,w=3){
+    c.beginPath();c.moveTo(xy[0],xy[1])
+    for(let i=2;i<xy.length;i+=2)c.lineTo(xy[i],xy[i+1])
+    c.closePath();c.fillStyle=fill;c.fill()
+    if(edge){c.lineWidth=w;c.strokeStyle=edge;c.stroke()}
+  }
+  function star(c,x,y,r,color,n=4){
+    const vertices=[]
+    for(let i=0;i<2*n;i++){
+      const a=i*Math.PI/n,d=r*(i%2?(n===4?.3:.48):1)
+      vertices.push(x+Math.sin(a)*d,y-Math.cos(a)*d)
+    }
+    poly(c,vertices,color)
+  }
+  function glow(c,ui,x,y,d,color){
+    const g=c.createRadialGradient(x,y,0,x,y,d)
+    g.addColorStop(0,color);g.addColorStop(1,'#fff7bd00')
+    ui.dot(x,y,d,g)
+  }
+  function monster(c,ui,kind,t,hit,hp){
+    const {fade,dot,line,text,box}=ui
+    const king=kind==='king',dash=kind==='dash',armor=kind==='armor'
+    const palette=king?['#ff5ca1','#92267a','#360b52']:dash?['#ffd94b','#fd3d35','#a0132b']:
+      armor?['#76c5ff','#4162b4','#242d6a']:['#ed9cff','#993ee0','#431486']
+    const [light,coat,dark]=palette
+    const flap=9*Math.sin(t*12)
+    dot(0,6,37,'#0e174958')
+    for(const dir of [-1,1]){
+      c.save();c.scale(dir,1)
+      const y=flap-(dash?22:6)
+      poly(c,[20,-8,37,y-6,55,y-15,52,y+1,46,y,49,y+16,39,y+13,34,21,22,22],
+        fade(y-15,28,coat,dark),ink,3)
+      line(31,-3,47,y-8,light,3)
+      if(!armor){
+        poly(c,[12,-24,18,-33,25,-45,31,-23,31,-12],fade(-46,-16,cream,gold,'#c85c1b'),ink,3)
+      }
+      if(dash){
+        poly(c,[31,-12,29,-54,18,-45,9,-53,0,-32],fade(-55,-22,cream,'#ffab2f',coat),dark,2)
+      }
+      c.restore()
+    }
+    dot(0,0,35,fade(-33,35,hit?cream:light,hit?'#ffdcc6':coat,dark),ink,3)
+    dot(-10,-23,5,'#ffecff80')
+    if(armor){
+      const steel=fade(-38,1,'#e2faff','#65acea','#4043aa')
+      poly(c,[-36,-6,-28,-32,0,-41,28,-32,36,-6,11,-14,0,-2,-11,-14],steel,ink,3)
+      line(-25,-29,-4,-34,'#ffffff',3)
+      poly(c,[-9,-27,0,-40,9,-27,0,-16],'#53faff',ink,2)
+    }
+    if(king){
+      poly(c,[-27,-20,-34,-45,-15,-37,0,-54,14,-37,34,-45,27,-20,0,-24],
+        fade(-54,-20,'#fffbc9',gold,'#e5610a'),ink,3)
+      for(const x of [-30,0,30])dot(x,x?-43:-54,5,cream,'#d0680d',2)
+      poly(c,[-8,-34,0,-44,8,-34,0,-27],'#50eaff','#742246',2)
+    }
+    for(const side of [-1,1]){
+      const x=side*14
+      dot(x,-3,10,cream)
+      dot(x-side*2,-3,5,ink)
+      dot(x-side*3,-4,2,'#ffffff')
+      line(side*4,-9,side*24,-16,ink,6)
+      line(side*21,8,side*26,6,'#ff9ab4',3)
+    }
+    if(hp&&!king){
+      box(0,24,40,30,13,'#1b133e',armor?'#b4efff':light,2)
+      text(String(hp),0,24,29,'white',null)
+    }else {
+      poly(c,[-15,9,0,13,15,9,10,21,0,23,-10,21],ink)
+      for(const s of [-1,1])poly(c,[s*12,11,s*6,13,s*9,20],cream)
+    }
+  }
+  function icon(c,ui,kind,x,y){
+    c.save();c.translate(x,y)
+    if(!cards[kind]){
+      c.scale(.68,.68)
+      monster(c,ui,kind,0,false)
+      c.restore()
+      return
+    }
+    const {dot,line,fade}=ui,tint=cards[kind][2]
+    dot(0,3,31,ink)
+    dot(0,0,30,fade(-30,30,cream,gold,'#c06b31'),cream,2)
+    dot(0,0,24,fade(-24,24,tint,'#35326b',ink),ink,2)
+    if(kind==='fan')for(const [u,v] of [[-10,6],[0,-10],[10,6]])dot(u,v,8,tint,cream,2)
+    if(kind==='fire'){
+      poly(c,[-13,10,-16,-5,-8,0,-2,-20,11,-10,16,5,7,16,-6,16],tint,cream,2)
+      poly(c,[-5,10,2,-3,7,10,0,17],cream)
+    }
+    if(kind==='nova')star(c,0,0,21,cream,7)
+    if(kind==='wall')for(const j of [-1,1])line(j*15,-14,j*15,14,tint,4)
+    if(kind==='arc'||kind==='wall'){
+      poly(c,[-1,-17,12,-17,1,-2,12,-3,-8,19,-4,3,-13,4],cream)
+    }
+    if(kind==='frost')for(let j=0;j<3;j++){
+      line(0,-19,0,19,cream,5);c.rotate(tau/6)
+    }
+    if(kind==='chase'){
+      dot(0,0,14,null,tint,4);dot(0,0,6,cream)
+      for(let i=0;i<4;i++){line(0,-20,0,-10,cream,4);c.rotate(tau/4)}
+    }
+    if(kind==='heart')heart(c,ui,0,0)
+    c.restore()
+  }
+  function heart(c,{dot,line},x,y){
+    const red='#ff6488'
+    dot(x-8,y-5,10,red,cream,2);dot(x+8,y-5,10,red,cream,2)
+    poly(c,[x-16,y,x,y+16,x+16,y],red,cream,2)
+    line(x-14,y-1,x+14,y-1,red,5);dot(x-10,y-7,3,cream)
+  }
+  function choose(c,r,ui){
+    const {box,text,fade}=ui
+    c.fillStyle='#091138c9';c.fillRect(0,185,941,1142)
+    box(mid,779,772,961,65,fade(294,1251,'#345d99','#232257','#180f39'),gold,6)
+    box(mid,779,750,937,56,null,'#ffedbd75',3)
+    text('守护强化',mid,386,59,cream,ink,9)
+    text('选一项，持续至本局结束',mid,459,34,'#9afaff',ink)
+    for(let i=0;i<3;i++){
+      const id=r.offers[i],[name,hint,tint]=cards[id],y=590+i*220
+      box(mid,y+6,682,190,39,'#110e2f')
+      box(mid,y,682,190,39,fade(y-95,y+96,'#454465','#242147',ink),tint,4)
+      box(mid,y-3,665,169,32,null,tint+'60',2)
+      glow(c,ui,238,y,115,tint+'93')
+      c.save();c.translate(238,y);c.scale(1.95,1.95);icon(c,ui,id,0,0);c.restore()
+      text(name,541,y-34,46,tint,ink,6)
+      text(hint,541,y+34,Math.min(34,Math.floor(461/hint.length)),cream,ink,4)
+    }
+    text('下一波  '+(r.wave+1)+' / '+waves,mid,1195,32,gold)
+  }
+  function draw(c,art,s,r,ui,view){
+    const {box,dot,line,fade,text}=ui
+    const still=s.progress.still,t=still?0:r.time||0
+    const current=r.wave+Number(r.phase==='ready'||r.phase==='charge')
+    const king=current===waves
+    const dusk=current>4
+    const sky=king?['#3b194c','#ac4b75','#f4aa73']:dusk?
+      ['#1a2876','#535eb7','#e7a8cd']:['#15528f','#2c9bcd','#8bf6e3']
+    const elapsed=r.ball?r.ball.age:0
+    const brass=fade(199,1315,'#fffabb','#faa74a','#b65c23','#ffc257','#fff9c4')
+    function board(){
+      box(mid,761,799,1114,63,'#541b2f',ink,4)
+      box(mid,756,796,1110,63,brass,cream,3)
+      box(mid,756,770,1080,49,'#143557','#9a3e24',5)
+      for(const x of [79,861])for(let j=0;j<9;j++){
+        const y=296+119*j
+        dot(x,y,7,'#994722');dot(x,y-2,5,cream)
+      }
+      const pic=art.heaven
+      c.save()
+      c.beginPath();c.rect(left,roof,right-left,gate-roof);c.clip()
+      c.fillStyle=fade(roof,gate,...sky);c.fillRect(left,roof,right-left,gate-roof)
+      if(pic){
+        c.save();c.globalAlpha=.23
+        c.drawImage(pic,pic.width*.184,pic.height*.32,pic.width*.633,pic.height*.343,
+          left,342,752,710)
+        c.restore()
+        c.fillStyle=fade(342,1052,sky[0],sky[1]+'24',sky[1]+'00',sky[1]+'24',sky[2])
+        c.fillRect(left,342,752,710)
+      }
+      for(const x of [148,378,581,795]){
+        poly(c,[x,roof,x+135,roof,x-160,gate,x-437,gate],'#fffacc12')
+      }
+      for(let i=0;i<40;i++){
+        const x=left+12+(i*281)%728,y=roof+(151*i+t*19)%798
+        star(c,x,y,4+3*Math.sin(t+3*i),'#fffbc072')
+      }
+      for(const x of lanes){
+        line(x,roof+26,x,gate,'#bef7ff22',3)
+        dot(x,roof+9,31,'#2224517d')
+        for(let j=0;j<2;j++){
+          const y=roof+4+j*11
+          line(x-9,y,x,y+6,'#b8edffad',4);line(x+9,y,x,y+6,'#b8edffad',4)
+        }
+      }
+      if(r.skills.includes('chase')){
+        line(left,700,right,700,'#dafd9c85',3)
+        for(const x of [left+21,right-21])star(c,x,700,12,'#83ff9f')
+      }
+      for(let i=0;i<13;i++){
+        const x=left+65*i+7*Math.sin(i+t*.6)
+        dot(x,gate+12,56+20*Math.sin(3*i+1),'#fffadc75')
+        dot(x,gate+36,55+15*Math.sin(3*i+2),'#fffde9bd')
+      }
+      c.restore()
+    }
+    function status(){
+      const remain=Math.max(0,r.duration-elapsed),warn=remain<=.9
+      box(mid,249,344,59,29,'#091d41','#ffcd72',3)
+      const length=222*remain/r.duration
+      if(length>1)box(310+length/2,249,length,30,15,fade(234,264,cream,warn?'#ff8c49':'#53edff',warn?'#c22b32':'#008fb1'))
+      text(remain.toFixed(1)+'s',583,251,32,warn?'#ffab81':cream,ink,3)
+      for(let i=0;i<4;i++){
+        const x=slots[i]
+        if(r.skills[i])icon(c,ui,r.skills[i],x,249)
+        else{
+          dot(x,249,27,'#0b214c','#85c2c76b',3)
+          star(c,x,249,16,'#93d3ed65',5)
+        }
+      }
+    }
+    function shield(){
+      box(mid,1200,right-left,166,24,fade(gate,1283,'#185981','#252355','#0d1a3e'))
+      const danger=r.guard===1
+      line(left,gate,right,gate,ink,18)
+      line(left,gate,right,gate,danger?'#ff7992':'#78fcff',10)
+      line(left,gate-3,right,gate-3,cream,4)
+      const friends=[...new Set([s.progress.pet||0,0,1,2])]
+      for(let i=0;i<3;i++){
+        const x=233+237*i,alive=i<r.guard,id=friends[i]
+        box(x,1264,157,25,13,'#100f37','#18285b',3)
+        const podium=alive?fade(1246,1267,cream,gold,'#de7226'):'#345278'
+        box(x,1256,157,21,11,podium,alive?'#ffdc78':'#2e4e7d',3)
+        box(x,1252,136,8,4,alive?'#fff8d7':'#25385d')
+        if(alive)glow(c,ui,x,1201,116,'#fffdc7bf')
+        c.save()
+        if(!alive)c.globalAlpha=.38
+        const pose=!alive?5:Math.sin(3*t+i)>.82?6:0
+        Body.draw(c,art,id,Body.form(s.progress,id),pose,x,1197,124,i===2?-1:1)
+        c.restore()
+        if(alive){
+          c.save();c.translate(x+74,1175);c.scale(1.22,1.22);heart(c,ui,0,0);c.restore()
+        }
+      }
+      const [x,y]=r.start
+      for(let j=0;j<2;j++)for(let d=1;d<=2;d++){
+        const side=j?-1:1,k=y+d*10
+        poly(c,[x,k+12,x+side*66,k,x+side*(136-d*19),k-26,x+side*63,k-18,x,k-26],
+          fade(k-26,k+11,cream,gold,'#ae492c'),ink,2)
+      }
+      dot(x,y,45,fade(y-40,y+45,cream,gold,'#db7438'),ink,4)
+      dot(x,y,33,'#142441','#814320',4)
+      if(!r.ball){
+        const n=number(r)
+        for(let j=0;j<n;j++){
+          const a=(j-(n-1)/2)*.33
+          dot(x+Math.sin(a)*60,y+Math.cos(a)*60,6,'#c8ffff',ink,2)
+        }
+      }
+    }
+    function warning(){
+      const show=r.phase==='roll'
+      for(const packet of r.pending){
+        const x=packet.m.x
+        if(!show||packet.at-elapsed>.72)continue
+        glow(c,ui,x,307,57,'#ff4b17c0')
+        poly(c,[x-19,293,x,318,x+19,293],gold,cream,2)
+      }
+      for(const m of r.mobs)if(m.y>860){
+        const warning=m.y>975?'#fc3b5a':'#ff8b2d'
+        const grad=fade(m.y,gate,warning+'00',warning+'9c')
+        box(m.x,(m.y+gate)/2,78,gate-m.y,5,grad)
+        const pulse=(Math.sin(t*16)+1)*4
+        for(const x of [m.x-13,m.x+13])line(x,gate-19-pulse,m.x,gate-9-pulse,cream,6)
+      }
+    }
+    function swarm(){
+      for(const m of r.mobs){
+        const {x,y,kind,radius:rad}=m,king=kind==='king'
+        if(kind==='dash'&&!still)poly(c,[x-20,y,x,y-76,x+20,y],fade(y-71,y,'#ffc97000','#ff5c2d'))
+        if(king)glow(c,ui,x,y,157,'#ff6c7fab')
+        c.save()
+        c.translate(x,y)
+        const d=rad/35+(m.hit&&!still?.13:0)
+        c.scale(d,d)
+        monster(c,ui,kind,still?0:t+m.drift,m.hit,m.hp)
+        c.restore()
+        if(king){
+          box(x,y+79,176,33,17,ink,gold,3)
+          const size=166*m.hp/m.max
+          box(x-83+size/2,y+79,size,26,13,fade(y+67,y+92,'#ffafa6','#f51949'))
+          text(m.hp+' / '+m.max,x,y+80,28,cream,ink,5)
+        }
+        if(r.skills.includes('frost')){
+          dot(x,y,rad+6,null,'#b2fbffc0',3)
+          star(c,x+rad*.75,y-rad*.72,11,'#e6ffff')
+        }
+      }
+    }
+    function effects(){
+      for(const f of r.flashes){
+        const {x,y}=f,k=f.age/.52,alpha=1-k
+        c.save();c.globalAlpha=Math.min(1,alpha*2)
+        if(f.kind==='arc'){
+          const zig=(n,color)=>{
+            c.beginPath();c.moveTo(x,y)
+            for(let i=1;i<=6;i++){
+              const t=i/6
+              c.lineTo(x+(f.endX-x)*t+(i===6||still?0:(i%2?13:-13)),y+(f.endY-y)*t)
+            }
+            c.lineWidth=n;c.strokeStyle=color;c.stroke()
+          }
+          zig(14,'#ab46fa');zig(6,cream)
+        }else if(f.kind==='breach'||f.kind==='counter'){
+          line(left,y,right,y,f.kind==='counter'?'#ffe6fd':'#ff325c',17)
+          if(!still&&f.kind==='counter')line(left,y-800*k,right,y-800*k,'#ffa4ea',15)
+        }else if(f.kind==='nova'){
+          dot(x,y,still?110:60+120*k,'#ffe36935','#ffd566',6)
+        }else if(f.kind==='pop'){
+          const king=f.variant==='king'
+          if(still)star(c,x,y,34,cream)
+          else{
+            const radius=king?143:84
+            if(king){
+              glow(c,ui,x,y,159,'#ffc726c9')
+              dot(x,y,35+129*k,null,gold,10*alpha)
+            }
+            for(let i=0;i<6;i++){
+              const a=i*tau/6+x*2,d=18+k*radius
+              star(c,x+Math.sin(a)*d,y+Math.cos(a)*d,14*alpha+5,i%2?cream:gold)
+            }
+          }
+          if(king||!still)text('+'+f.gain,x,Math.max(311,y-(still?0:67*k)),king?56:34,cream,ink,6)
+        }
+        c.restore()
+      }
+      for(const b of r.extras){
+        if(b.delay>0)continue
+        if(!still)FX.trail(c,b.trail,b.damage>1?1:0,10)
+        if(b.damage>1)dot(b.x,b.y,b.radius+5,null,'#ffb444',5)
+        if(view&&view.marble)view.marble(s,b.x,b.y,b.radius,still?undefined:b.spin,0,t)
+        else dot(b.x,b.y,b.radius,'#5bd2ff',cream,3)
+      }
+    }
+    board()
+    status()
+    shield()
+    warning()
+    swarm()
+    effects()
+    if(r.phase==='choose')choose(c,r,ui)
+  }
+  return {init,launch,step,summary,blocked,tap,speed,gravity,draw,icon,inspect,detail}
+})()
+if(typeof module!=='undefined')module.exports=Defense
 
 </script>
 <script>
@@ -5795,12 +6576,13 @@ if(typeof module!=='undefined')module.exports=Territory
 <script>
 'use strict'
 
-// The launcher points down. Angles are radians from the vertical.
+// Angles are radians from the vertical, positive to the right. A defense
+// cannon points up, the mine and the star charts fire down.
 // Only the chosen angle belongs in a checkpoint, never a finger or a held key.
 const AimTable=(()=>{
   const limit=1.32,sliderX=303,half=146,buttonX=719,buttonY=1489
   const clamp=n=>Math.max(-limit,Math.min(limit,n))
-  const active=r=>r&&(r.mode==='mine'||r.mode==='paint'&&r.level>0)
+  const active=r=>r&&(r.mode==='mine'||r.mode==='paint'&&r.level>0||r.defense)
   const ready=r=>active(r)&&r.left>0&&(r.phase==='ready'||r.phase==='charge')
   const action=(x,y)=>x>575&&x<885&&y>=1340&&y<=1635
   function nudge(r,sign){r.aim=clamp((r.aim||0)+sign*.024)}
@@ -5809,7 +6591,7 @@ const AimTable=(()=>{
     if(h.drag==='dial'){
       r.aim=clamp((x-sliderX)/half*limit)
     }else if(h.drag==='field'){
-      const dx=x-r.start[0],dy=(api.aimY?api.aimY(r,x,y):y)-r.start[1]
+      const dx=x-r.start[0],dy=r.defense?r.start[1]-y:(api.aimY?api.aimY(r,x,y):y)-r.start[1]
       if(Math.hypot(dx,dy)<25)return
       // Solve for the low arc that reaches the fingertip before a rebound.
       // Account for semi-implicit integration of gravity at 120 Hz.
@@ -5825,7 +6607,7 @@ const AimTable=(()=>{
     if(!ready(r)||r.phase==='charge'||x<0||x>941)return false
     if(action(x,y)){
       h.drag='fire';h.origin=r.aim||0;h.pressX=x
-    }else if(y>r.start[1]+20&&y<1327){
+    }else if(r.defense?y>=288&&y<r.start[1]-20:y>r.start[1]+20&&y<1327){
       h.drag='field'
     }else if(y>1360&&y<1620&&x>28&&x<573){
       if(x<137||x>469){
@@ -5841,6 +6623,20 @@ const AimTable=(()=>{
   }
   function preview(ui,r,api){
     if(!ready(r))return
+    if(r.defense){
+      const spread=r.skills.includes('fan')?3:2
+      for(let lane=-spread;lane<=spread;lane++){
+        const a=r.aim+lane*.109,main=lane===0
+        for(let j=0;j<(main?21:8);j++){
+          const d=65+j*25,x=r.start[0]+d*Math.sin(a),y=r.start[1]-d*Math.cos(a)
+          if(api.blocked(r,x,y)||y>1118)break
+          const radius=main?8-j*.2:4
+          if(main)ui.dot(x,y,radius+3,'#0a2143cb')
+          ui.dot(x,y,radius,main?'#fff49a':'#82f9ffb5',main?'#fffefa':'#24467699',2)
+        }
+      }
+      return
+    }
     const angle=r.aim||0,dx=api.speed*Math.sin(angle),dy=api.speed*Math.cos(angle)
     const mine=r.mode==='mine',max=mine?16:10
     const pickups=new Set()
@@ -5869,9 +6665,9 @@ const AimTable=(()=>{
   }
   function frame(c,ui,h,r){
     const {dot,line,box,fade,text}=ui
-    const mine=r.mode==='mine',dark=mine?'#361420':'#131535'
-    const light=mine?'#ffac48':'#58edff',gold='#ffcf77',cream='#fff6cb'
-    const blue=mine?'#9f4225':'#394b93',shadow=mine?'#6e2525':'#252653'
+    const mine=r.mode==='mine',air=r.defense,dark=mine?'#361420':air?'#092644':'#131535'
+    const light=mine?'#ffac48':air?'#6fffe7':'#58edff',gold='#ffcf77',cream='#fff6cb'
+    const blue=mine?'#9f4225':air?'#0f889a':'#394b93',shadow=mine?'#6e2525':air?'#114875':'#252653'
     const metal=(y,b)=>fade(y-b,y+b,'#fff4bb','#fcbb53','#aa5222','#ffc565')
     const panel=(y,b)=>fade(y-b,y+b,blue,shadow,dark)
     function path(pts,col,border,w){
@@ -5901,22 +6697,27 @@ const AimTable=(()=>{
     arrow(84,91,-1,20)
     text('?',855,94,56,cream,dark,4)
     const left=182
-    const amount=mine?r.depth:r.count,goal=mine?10:r.target
-    const heading=mine?'宝藏挖掘':'第 '+r.level+' 关  '+r.mapName
+    const amount=air?r.wave+Number(r.phase==='ready'||r.phase==='charge'):mine?r.depth:r.count
+    const goal=air?10:mine?r.goal||10:r.target
+    const heading=air?'弹珠生存':r.rush?(r.ball?'击矿 '+r.rush.hits+' 次':'4 秒无限反弹'):
+      mine?'主球 4 击 · 副球 2 击':'第 '+r.level+' 关  '+r.mapName
     text(heading,370,55,Math.min(44,Math.floor(410/heading.length)),cream,dark,6)
     box(370,128,387,55,28,dark,gold,3)
     const bar=Math.min(1,amount/goal)*373
     if(bar>1)box(left+bar/2,128,bar,42,21,fade(106,149,cream,light,mine?'#fa5b16':'#247fe4'))
-    text(mine?amount>=goal?amount+' 米  ★':amount+' / 10 米':amount+' / '+goal,370,130,35,'#fffef1',dark,7)
+    text(mine?amount>=goal?amount+' 米  ★':amount+' / '+goal+' 米':air?'第 '+amount+' / 10 波':amount+' / '+goal,370,130,35,'#fffef1',dark,7)
     box(686,91,184,136,36,dark+'ce',blue,3)
     line(614,91,758,91,'#ffce702f',2)
-    dot(636,57,21,fade(36,78,'#dbffff','#40cdff','#1963ba'),cream,2)
-    dot(629,49,6,'#ffffff')
-    text('× '+r.left,717,59,39,'#e3fcff',null)
+    if(r.rush||air)text('余 '+r.left+' 发',686,59,36,'#e3fcff',null)
+    else{
+      dot(636,57,21,fade(36,78,'#dbffff','#40cdff','#1963ba'),cream,2)
+      dot(629,49,6,'#ffffff')
+      text('× '+r.left,717,59,39,'#e3fcff',null)
+    }
     if(mine){
       diamond(633,125,21,'#5bffff')
       diamond(631,120,11,'#dbfffe')
-      text(r.score,711,127,r.score>9999?30:36,gold,null)
+      text(r.score,711,127,r.score>99999?27:r.score>9999?31:36,gold,null)
     }else{
       star(635,125,18)
       text(r.score,710,127,36,gold,null)
@@ -5953,7 +6754,7 @@ const AimTable=(()=>{
     dot(tip,cy,25,fade(cy-26,cy+25,cream,light,mine?'#e0450c':'#203dba'),cream,3)
     dot(tip-8,cy-10,7,'#ffffffca')
     const y=cy+(pressed?7:0)
-    const hot=ready(r)||r.phase==='choose'||h.fast
+    const hot=ready(r)||r.phase==='choose'&&!air||h.fast
     if(hot){
       const bloom=c.createRadialGradient(buttonX,y,65,buttonX,y,154)
       bloom.addColorStop(0,'#ff9c0da3');bloom.addColorStop(1,'#ff820000')
@@ -5973,15 +6774,19 @@ const AimTable=(()=>{
   function popup(c,ui,h,r,api,goal,rec,still){
     const {dot,box,text,fade,button}=ui
     const mine=r.mode==='mine',gold='#ffdc89',dark='#22112b',light='#b0f9ff'
+    if(r.defense&&typeof h.help==='string')return api.detail(c,ui,r,h.help)
     if(h.help){
       c.fillStyle='#10071dc9';c.fillRect(0,0,941,1672)
       box(470,752,797,1014,58,fade(236,1250,mine?'#894227':'#29417d','#301832',dark),gold,6)
       box(470,752,775,991,47,null,'#ffecae65',3)
-      text(mine?'宝藏挖掘':'占领棋盘',470,346,60)
-      text('拖动瞄准，松手发射',470,444,40,gold)
-      text('滑动刻度可微调，弹射中点双箭头加速',470,512,34)
-      text(mine?'数字是剩余敲击次数，撞取掉落的道具':'点亮目标数量即可过关，亮钉可以穿过',470,585,34,light)
-      const items=mine?[['split','分裂弹珠，场上最多三颗'],['power','伤害翻倍，补一格耐久'],['pierce','贯穿两块矿石']]:
+      text(r.defense?'弹珠生存':mine?'宝藏挖掘':'占领棋盘',470,346,60)
+      text(r.defense?'向上瞄准，松手齐射':r.rush?'每发三珠，4 秒内无限反弹':'拖动瞄准，松手发射',470,444,40,gold)
+      text(r.defense?'瞄准和选强化时，怪物停止移动':r.rush?'砖上数字归零就碎，每碎 '+(2*api.chain)+' 块横扫一排':'滑动刻度可微调，弹射中点双箭头加速',470,512,34)
+      text(r.defense?'每两波选强化，点上方图标查看效果':r.rush?'每碎 '+api.chain+' 块再加 3 珠，最多 '+api.limit+' 珠':
+        mine?'数字是剩余敲击次数，撞取掉落的道具':'点亮目标数量即可过关，亮钉可以穿过',470,585,34,light)
+      const items=r.defense?[['bat','敌人越线扣一颗心'],['dash','赤翼下落快，优先击退'],['king','第十波限时击败首领']]:
+        r.rush?[['split','再分裂 5 珠'],['power','场上弹珠伤害翻倍'],['pierce','拾取球贯穿两块矿石']]:
+        mine?[['split','分裂弹珠，场上最多三颗'],['power','伤害翻倍，补一格耐久'],['pierce','贯穿两块矿石']]:
         [['sun','点亮周围的钉'],['bolt','点亮整条连线'],['spring','把弹珠向上弹回']]
       items.forEach(([id,label],i)=>{
         const y=687+i*98
@@ -5989,12 +6794,12 @@ const AimTable=(()=>{
         api.icon(c,ui,id,218,y)
         text(label,518,y+1,38)
       })
-      text('最佳 '+rec+(mine?' 分':' 关')+'    '+goal+'  ·  额外灵晶 +1',470,996,34,gold)
-      if(!mine&&r.score&&r.phase==='ready'){
+      text('最佳 '+rec+(mine||r.defense?' 分':' 关')+'    '+goal+'  ·  额外灵晶 +1',470,996,32,gold)
+      if(r.mode==='paint'&&r.score&&r.phase==='ready'){
         button(292,1124,302,108,'结算离场',true)
         button(647,1124,302,108,'继续')
       }else button(470,1124,410,108,'继续')
-    }else if(r.phase==='choose'){
+    }else if(r.mode==='paint'&&r.phase==='choose'){
       const t=still?1:Math.min(1,(h.clearTime||0)*4),y=736+(1-t)*28
       c.fillStyle='#0a073059';c.fillRect(0,185,941,1142)
       box(470,y,670,242,50,fade(y-121,y+121,'#3059a6','#261645'),gold,5)
@@ -6446,15 +7251,16 @@ const Challenge=(()=>{
   const levels=(typeof module==='undefined'?Levels:require('./levels.js')).list
   const games={
     tower:['无尽高塔','逐层破阵，选择强化，冲击高层',8,'#9354b1','层'],
-    survival:['弹珠生存','击退下落的小怪，守护宠物',1,'#147e78','分'],
+    survival:['弹珠生存','守住防线，选强化迎战首领',1,'#147e78','分'],
     paint:['占领棋盘','点亮星钉，连锁占领下一张星图',6,'#176eb2','关'],
-    mine:['宝藏挖掘','撞取道具，掘进地下 10 米',3,'#bd591d','分'],
+    mine:['宝藏挖掘','每发 4 秒，连碎召唤弹雨',3,'#bd591d','分'],
     daily:['每日挑战','同日同盘，挑战金钉加成',4,'#a33b57','分']
   }
   const ids=Object.keys(games)
-  const targets={tower:12,survival:1700,paint:3,mine:1500,daily:860}
-  const goal=k=>targets[k]+' '+games[k][4]
-  const goalHint=k=>(k==='tower'?'抵达第 ':k==='paint'?'连过 ':'通关且达到 ')+goal(k)
+  const targets={tower:12,survival:1700,paint:3,mine:20000,daily:860}
+  const threshold=(k,r)=>k==='mine'&&r&&!r.rush?1500:targets[k]
+  const goal=(k,r)=>threshold(k,r)+' '+games[k][4]
+  const goalHint=(k,r)=>(k==='tower'?'抵达第 ':k==='paint'?'连过 ':'通关且达到 ')+goal(k,r)
   const record=(d,k,n)=>k!=='daily'?d.records[k]:d.daily.stamp===n?d.daily.best:0
   const valid=n=>Number.isSafeInteger(n)&&n>=0?n:0
   const day=ms=>Math.floor((ms+28800000)/86400000)
@@ -6464,6 +7270,13 @@ const Challenge=(()=>{
   const oldPaint=r=>r.mode==='paint'&&!r.level
   function restore(r){
     if(r.phase==='charge')r.phase='ready'
+    // A paid table that never fired can switch versions without changing
+    // its admission. Preserve unfinished waves, score and collision rules.
+    if(r.phase==='ready'&&(
+      r.mode==='survival'&&!r.defense&&r.left===10&&!r.wave||
+      r.mode==='mine'&&!r.rush&&r.left===8&&!r.broken)){
+      driver(r.mode).init(r)
+    }
     if(r.mode==='mine'){
       r.aim=r.aim||0
       if(!r.drops)r.drops=[]
@@ -6573,6 +7386,7 @@ const Challenge=(()=>{
   function driver(mode,r){
     if(mode==='paint'&&(!r||!oldPaint(r)))return typeof module==='undefined'?Territory:require('./territory.js')
     if(mode==='tower')return typeof module==='undefined'?Tower:require('./tower.js')
+    if(mode==='survival'&&(!r||r.defense))return typeof module==='undefined'?Defense:require('./defense.js')
     if(mode==='mine'||mode==='survival')return typeof module==='undefined'?Depth:require('./depth.js')
     return field
   }
@@ -6627,7 +7441,7 @@ const Challenge=(()=>{
       gain.coins+=Math.min(150,(r.score-1)*4)
       gain.points+=Math.min(2500,(r.score-1)*45)
     }
-    if(kind==='mine')gain.coins+=Math.min(40,Math.floor(r.score/50))
+    if(kind==='mine')gain.coins+=Math.min(40,Math.floor(r.score/(r.rush?680:50)))
     if(kind==='paint'&&!oldPaint(r)){
       gain.coins+=Math.min(150,r.score*6)
       gain.points+=Math.min(2500,r.score*60)
@@ -6650,7 +7464,7 @@ const Challenge=(()=>{
     if(kind==='tower')drops[1]+=Math.min(10,Math.max(0,r.score-1))
     if(gain.first)drops[2]+=2
     if(kind==='paint'&&!oldPaint(r))drops[1]+=Math.min(10,r.score)
-    gain.high=cleared&&r.score>=(oldPaint(r)?15:targets[kind])
+    gain.high=cleared&&r.score>=(oldPaint(r)?15:threshold(kind,r))
     if(gain.high)drops[2]++
     gain.materials=loot.grant(d,drops)
     d.house.snacks+=gain.snacks
@@ -6721,7 +7535,16 @@ const Challenge=(()=>{
       else if(at(x,y,646,1094,327,137))start(game,r.mode)
     }else if(aim.active(r)){
       if(at(x,y,855,91,164,151)){h.help=true;game.cue('switch')}
-      else if(r.phase==='choose')advance(game,h,r)
+      else if(r.defense&&y<288){
+        const id=driver(r.mode,r).inspect(r,x,y)
+        if(id){h.help=id;game.cue('switch')}
+      }
+      else if(r.phase==='choose'){
+        if(r.defense){
+          driver(r.mode,r).tap(r,x,y,game.cue)
+          if(r.phase==='ready')game.save()
+        }else advance(game,h,r)
+      }
       else if(r.phase==='roll'){
         if(aim.action(x,y)){h.fast=!h.fast;game.cue('switch')}
       }else if(aim.down(h,r,x,y,driver(r.mode,r)))game.cue('switch')
@@ -6887,10 +7710,10 @@ const Challenge=(()=>{
         left(name,262,y-49,48,cream)
         left(id==='daily'&&previous?'先完成旧局，再开今日挑战':hint,262,y+10,32,cream)
         const line=resume&&id==='paint'&&saved.level?'继续 · 第 '+saved.level+' 关 · '+saved.mapName:
-          resume?(id==='daily'?date(saved.day)+' · ':'')+(saved.phase==='choose'?'继续 · 选择强化':saved.phase==='roll'?'继续 · 弹射中':'继续 · 剩 '+saved.left+' 颗珠'):(id==='daily'?date(h.day)+' · ':'')+
-          (best?'最佳 '+best+' '+unit:['每层 3 珠','守卫 10 波','每关 4 珠 · 无尽闯关','限 8 珠','5 珠 · 首胜加奖'][i])
+          resume?(id==='daily'?date(saved.day)+' · ':'')+(saved.phase==='choose'?'继续 · 选择强化':saved.phase==='roll'?'继续 · 弹射中':'继续 · 剩 '+saved.left+(saved.rush||saved.defense?' 发':' 颗珠')):(id==='daily'?date(h.day)+' · ':'')+
+          (best?'最佳 '+best+' '+unit:['每层 3 珠','守卫 10 波','每关 4 珠 · 无尽闯关','8 发 · 挖到 40 米','5 珠 · 首胜加奖'][i])
         left(line,262,y+62,30,gold);c.restore()
-        text(goal(id)+' · 灵晶 +1',636,y-48,28,gold)
+        text(goal(id,resume?saved:null)+' · 灵晶 +1',636,y-48,28,gold)
         dot(798,y,41,resume?'#16a880':'#923512',gold,4)
         text('›',800,y-4,62,cream,null)
       })
@@ -6912,13 +7735,13 @@ const Challenge=(()=>{
       if(r.phase!=='choose'||directed)api.draw(c,art,s,r,ui,view)
       if(r.mode!=='tower')sparks()
       if(directed)aim.preview(ui,r,api)
-      if(r.phase!=='done'&&r.phase!=='choose'){
+      if(r.phase!=='done'&&r.phase!=='choose'&&!(r.rush&&r.ball&&r.ball.settle)){
         const spot=r.ball&&!r.volley?[r.ball.x,r.ball.y]:r.phase!=='roll'&&r.start
         if(spot)view.arenaBall(s,r,h,...spot)
       }
       if(directed){
         aim.frame(c,ui,h,r)
-        aim.popup(c,ui,h,r,api,goal(r.mode),rec,d.still)
+        aim.popup(c,ui,h,r,api,goal(r.mode,r),rec,d.still)
       }else{
         const info=api.hud(r)
         c.fillStyle=fade(0,194,'#35152e','#301324','#240e29')
@@ -6965,8 +7788,8 @@ const Challenge=(()=>{
         const best=r.best?(r.mode==='daily'?'刷新当日纪录':'刷新个人纪录'):'最佳 '+rec+' '+(oldPaint(r)?'钉':games[r.mode][4])
         text(grant.first?(previous?date(r.day):'今日')+'首胜 · 额外奖励已计入':score+best,470,628,37)
         if(grant.high!=null){
-          const bonus=grant.high?(oldPaint(r)?'15 钉':goal(r.mode))+' 达标 · 灵晶 +1 已计入':
-            (oldPaint(r)?'占领 15 钉':goalHint(r.mode))+' · 可多得 1 灵晶'
+          const bonus=grant.high?(oldPaint(r)?'15 钉':goal(r.mode,r))+' 达标 · 灵晶 +1 已计入':
+            (oldPaint(r)?'占领 15 钉':goalHint(r.mode,r))+' · 可多得 1 灵晶'
           text(bonus,470,717,34,grant.high?'#96ffea':gold)
         }
         box(470,870,687,145,32,'#331326cc','#f6a34d',3)
@@ -11548,7 +12371,8 @@ document.body.style.setProperty("--board","url("+images['assets/oak.jpg']+")");
     const inTown=scene==='town'||scene==='home'
     const text = [overlay[s.panel] || action[s.phase],place,'体力 '+d.stamina,
       mode&&mode.mode==='paint'&&mode.level?'占领棋盘第 '+mode.level+' 关，'+mode.mapName+'，已点亮 '+mode.count+'/'+mode.target+'，剩余弹珠 '+mode.left:
-      mode&&mode.mode==='mine'?'宝藏挖掘 '+mode.depth+' 米，剩余弹珠 '+mode.left+'，得分 '+mode.score:
+      mode&&mode.defense?'弹珠生存，第 '+(mode.wave+Number(mode.phase==='ready'||mode.phase==='charge'))+' 波，剩余爱心 '+mode.guard+'，击退 '+mode.kills+' 只，得分 '+mode.score+(mode.phase==='choose'?'，选择强化':''):
+      mode&&mode.mode==='mine'?'宝藏挖掘 '+mode.depth+' 米，剩 '+mode.left+' 发，得分 '+mode.score+(mode.rush?'，'+(mode.ball?'本发':'上发')+'击矿 '+mode.rush.hits+' 次，击碎 '+mode.rush.broken+' 块':''):
       mode?'剩余弹珠 '+mode.left+' 得分 '+mode.score:
       s.panel==='trial'?'单球试炼':s.panel==='secret'?'第 '+d.secret.run+' 关，剩余弹珠 '+Secret.remaining(d):
       inTown?'第 '+(d.run||d.stage)+' 关，'+Loot.bag(d):
